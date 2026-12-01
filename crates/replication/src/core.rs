@@ -256,7 +256,9 @@ fn versioned_ids(writes: &[Write]) -> impl Iterator<Item = ReqId> + '_ {
     writes.iter().filter_map(|w| match w {
         Write::PutResource(r) => Some(r.id),
         Write::PutIncident(i) => Some(i.id),
-        Write::PutAssignment(_) => None,
+        // Presence writes carry the operation and are applied by rules every
+        // node runs in log order, so there is no version to compare (DL-078).
+        Write::PutAssignment(_) | Write::Presence(_) => None,
     })
 }
 

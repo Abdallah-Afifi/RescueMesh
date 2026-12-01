@@ -45,6 +45,7 @@ fn config(test_no: u16) -> Config {
         planner: Default::default(),
         inject: Default::default(),
         client: Default::default(),
+        presence: Default::default(),
     }
 }
 

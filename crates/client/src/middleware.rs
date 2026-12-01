@@ -306,6 +306,7 @@ pub fn op_name(op: &Op) -> &'static str {
         Op::ReportIncident { .. } => "report_incident",
         Op::OfferResource { .. } => "offer_resource",
         Op::UpdateResource { .. } => "update_resource",
+        Op::Presence(p) => p.name(),
         Op::Query(_) => "query",
     }
 }

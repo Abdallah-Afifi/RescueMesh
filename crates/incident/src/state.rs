@@ -149,8 +149,10 @@ impl StateMachine for State {
     fn apply(&mut self, entry: &Entry) {
         let version = Version::from(entry.seq);
         self.applied = entry.seq;
+        // Presence writes belong to the directory. An entry with only those
+        // must not copy the snapshot (Phase 2 plan, decision 4).
         if let EntryKind::Result { writes, .. } = &entry.kind
-            && !writes.is_empty()
+            && writes.iter().any(|w| !matches!(w, Write::Presence(_)))
         {
             // Copy-on-write: copies the snapshot only if a job still holds it.
             let s = Arc::make_mut(&mut self.snap);
@@ -190,6 +192,7 @@ impl StateMachine for State {
                         stamp = stamp.max(a.created_at_ms);
                         self.assignments.insert((a.incident, a.resource), a.clone());
                     }
+                    Write::Presence(_) => {}
                 }
             }
             if stamp > 0 {

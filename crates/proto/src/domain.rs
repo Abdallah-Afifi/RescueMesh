@@ -6,6 +6,7 @@
 //! a plan never depends on the executing node's clock.
 
 use crate::ids::{ClientId, IncidentId, ReqId, ResourceId};
+use crate::presence::{PresenceAnswer, PresenceOp, PresenceQuery, PresenceWrite};
 use serde::{Deserialize, Serialize};
 
 /// A logical campus zone, a vertex of the synthetic campus graph.
@@ -123,6 +124,9 @@ pub enum Op {
         available: u32,
         extend_lease_ms: Option<u64>,
     },
+    /// Register, refresh, move or leave the directory (Phase 2, spec p. 4).
+    /// Committed like any other write; applied by `crates/directory`.
+    Presence(PresenceOp),
     /// Read-only. Answered by any node from its applied state, which may be
     /// slightly behind the coordinator's.
     Query(Query),
@@ -139,6 +143,8 @@ pub enum Query {
     Incident(IncidentId),
     IncidentsInZone(ZoneId),
     Resource(ResourceId),
+    /// The directory of online users.
+    Presence(PresenceQuery),
 }
 
 /// One client request as every module sees it.
@@ -172,6 +178,9 @@ pub enum Write {
     PutIncident(Incident),
     PutResource(ResourceOffer),
     PutAssignment(Assignment),
+    /// Applied by the directory, not the incident state; never part of the
+    /// planning snapshot (Phase 2 plan, decision 4).
+    Presence(PresenceWrite),
 }
 
 /// What the client receives.
@@ -182,6 +191,7 @@ pub enum OpResult {
     Incident(Option<Incident>),
     Incidents(Vec<Incident>),
     Resource(Option<ResourceOffer>),
+    Presence(PresenceAnswer),
     /// The operation was understood but cannot be applied, for example an
     /// update to a resource that does not exist.
     Refused(String),

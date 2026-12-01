@@ -101,6 +101,21 @@ pub enum EventKind {
     /// `threads`, `duty_permille`, `duration_ms` (0: until stopped), `on`;
     /// the artificial CPU load of the load-imbalance demo started or stopped
     LoadKnob,
+
+    // Discovery and presence (Phase 2)
+    /// On a node, for every applied presence write: `user`, `op`
+    /// (register / refresh / move / deregister), `outcome` (see
+    /// `directory::Outcome`), `zone`, `seq`, `expires_at_ms`
+    PresenceRegister,
+    /// On a node, when a prune removes an expired record: `user`,
+    /// `expires_at_ms`, `seq` (the prune's log position)
+    PresenceExpire,
+    /// On a node, when an applied write changes a user's zone: `user`,
+    /// `from`, `to`, `seq`
+    PresenceMove,
+    /// On a client: `filter`, `results`, `matched`, `cached`, `latency_us`,
+    /// `applied` (the seq the answer reflects; absent when cached)
+    DiscoveryQuery,
 }
 
 impl Event {
