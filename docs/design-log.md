@@ -858,3 +858,54 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - **Reads while catching up.** A node that was not ACTIVE still answered reads from its applied state, which may be behind. It now leaves them to its peers, which got the same request, as it already did for writes.
   - **Counts that included the runner's own starts and stops.** The analysis counted suspicions, view removals, step-downs and elections over the whole node log. That includes the start-up, when the runner starts the nodes one by one (the first one suspects the others), and the teardown, when it stops them one by one after the load (a coordinator stopped first is suspected, removed and replaced). Every run showed about four false suspicions and one wrongful removal, and an "election after startup" whenever node 1 was the coordinator. These are now counted only while the clients run (`service_span`: first client send to last client event), and an election that starts after it is marked `teardown`. Recount: the failure sweep has no false suspicions or wrongful removals, and its 24 later elections are exactly the runs whose silenced node was the coordinator. The latency sweep has none in 119 of 120 runs.
   - **The one exception is real.** The highest-ID baseline at 1,500 requests/s (seed 5) is far past its capacity: 514,000 Busy replies, and backlogs full 84–90% of the time. Each node's core loop stalled for up to 2–3 s, so heartbeats were late, the peers suspected each other (7 times) and elected once. A timeout-based detector cannot tell a stalled node from a failed one. The other policies' runs at the same load had no false suspicions.
+
+## DL-078. Presence writes take the Phase 1 write path and carry the operation; the directory stays out of the snapshot
+
+- Date: 2026-12-01. Status: proposed (C), for review by B. Phase 2 plan, decisions 1 and 4.
+- Decision:
+  - Register, refresh, move and deregister are ordinary writes (`Op::Presence`): claimed by MWBE, planned, proposed, committed and applied like any other request. Consistency on the three nodes, duplicate suppression by `reqID` (I1) and recovery after a rejoin come from Phase 1 unchanged.
+  - The executor's plan only checks the request (zone, lease bounds, number of capabilities, endpoint length) and wraps it in `Write::Presence`, with the sender's `ClientId`, incarnation, request `seq` and timestamp (`directory::plan_presence`). The read set is empty.
+  - The outcome is decided when each node applies the entry, by the rules in `crates/directory/src/table.rs`, in log order. The client is told `Committed`; what the write did shows in later queries and in the `presence_register` event.
+  - The directory is held next to the incident state (`directory::PresenceState`), not in the planning snapshot. `incident::State::apply` no longer copies the snapshot for an entry whose writes are all presence writes, so presence refreshes never force the copy DL-072 describes.
+  - Wiring: `directory::WithPresence` wraps the incident planner and `PresenceState` wraps `incident::State` in `rm-node` (`crates/node/src/main.rs`); every change goes to the event log through a sink.
+- Alternatives:
+  - The executor computes the new record and the coordinator checks its version (the incident path, DL-057). Rejected: two refreshes from one user in flight would make one of them stale and retry for nothing, and the planner would need the directory in the snapshot, which decision 4 rules out.
+  - Presence as soft state exchanged between nodes. Rejected in the plan: the three tables could differ, and the demo must show they agree.
+- Cost: one committed entry per user per refresh interval. With the defaults (30 s lease, refresh every 10 s) 3,000 users make 300 writes/s, the plan's estimate. The discovery sweep measures it; the fallbacks are a longer refresh interval or batching at the coordinator (plan, cut list item 1).
+- Evidence: `crates/directory/tests/cases.rs`: the planner checks and routing, presence applied beside incidents without copying the snapshot (`Arc::ptr_eq`), queries reaching the directory and incident queries still reaching the incident state.
+
+## DL-079. Presence time: applied at the client's timestamp, capped; queries at their own time
+
+- Date: 2026-12-01. Status: proposed (C), for review by B. Phase 2 plan, decision 2 (changed).
+- Decision:
+  - A write is applied at its client timestamp, capped at 5 s past the later of the user's own current expiry and the newest time any other recent writer was applied at (`Directory::time_of`). The record expires at that time plus the lease. Writes are recorded at the capped time, so an inflated timestamp never raises anyone else's cap.
+  - A user is offline from `expires_at_ms` on. Queries filter at the query's own timestamp, like incident queries, so the same query gives the same answer on every node that applied the same entries.
+  - Records are pruned at fixed log positions (every 1,024 entries) once they expired 60 s before the pruning clock: the second-highest applied time of the last 31 distinct writers. A write stamped before the last prune's cut is ignored, so it cannot bring back a user whose history was pruned.
+- Why not the plan's version (the request time clamped to a committed clock, as in DL-072): with a median over recent writes the clock lags by half the window. When few users write (the demo), one user refreshing every 3 s fills a 31-entry window with 90 s of history, and a refresh clamped to that clock gets a shorter lease than it asked for. A median over one value per user does not lag, but a user who stopped refreshing keeps its old value in the window, and with two users it held the other's leases at the departed user's time. Both were found by the tests below before any measurement.
+- Limits: a client whose clock runs ahead can stamp each write up to 5 s past its own current expiry, so it can stay online somewhat longer than its lease after it stops refreshing. It gains nothing over refreshing honestly, and no other user's record or answer is affected. When it is the only writer, nothing caps it.
+- Evidence: tests for a refresh committed late but sent inside the lease (applied at its send time), a refresh sent after expiry (a new registration), a client a day ahead (capped), a user who stops refreshing not shortening another's lease, offline at exactly `expires_at_ms`, pruning only at multiples of 1,024, and writes before the prune cut ignored.
+
+## DL-080. One record per user; a user's operations are ordered by its request sequence
+
+- Date: 2026-12-01. Status: proposed (C), for review by B. Phase 2 plan, decision 3 (refined).
+- Decision:
+  - The directory key is the user's `ClientId`; a request can only change its sender's record.
+  - Each user has a mark: the incarnation, request `seq` and timestamp of the last applied write. It is kept after a deregistration, until pruned.
+  - Same run (same incarnation): a write with a `seq` at or below the mark is ignored. A late retry of an older refresh therefore cannot undo a newer move or bring back a user who left.
+  - Another run, while the record is live: a registration replaces the record if it was sent at or after the mark's timestamp; any other write from that run, and an older registration, is ignored.
+  - Register, refresh and move all carry the full presence info (role, zone, endpoint, capabilities), so a late refresh or a move that arrives after the lease ran out can register the user again with no extra round trip.
+  - A repeated `reqID` never reaches the directory twice (I1 at the coordinator).
+- Change from the plan: the plan said "a registration from a newer incarnation replaces the old record; one from an older incarnation is refused". Incarnations are drawn at random when a client process starts (`proto/src/ids.rs`), so they have no order. "Newer" is judged by the client's own timestamp instead, which both runs of the same client share.
+- Evidence: tests for a late retry after a move, a newer run replacing the record and the old run's refresh, registration and deregistration being ignored, a repeated registration only extending the lease, and a late refresh after a deregistration.
+
+## DL-081. Discovery queries, indexes and the client side
+
+- Date: 2026-12-01. Status: proposed (C), for review by B and E.
+- Decision:
+  - Queries (`Query::Presence`): online, in a zone, with a capability, in a zone with a capability, one user, and a digest. They are answered from applied state by any node, in `ClientId` order, at most `presence.max_answer` (500) records. Each answer also gives how many matched and the `seq` it reflects.
+  - Indexes, kept in step with the records in the same apply step: zone → users, capability → users, (expiry, user). A zone-and-capability query walks the smaller of the two sets. Counting who is online reads the expiry index.
+  - `PresenceQuery::Digest` returns the record count, the online count and an FNV-1a hash of every record, every mark and the pruning clock, for `rm-ctl directory` (A) and the demo's consistency check.
+  - Capabilities are `ResourceKind`s (spec p. 4: "advertised capabilities/resources"). Roles are Member, Responder, Volunteer and Operator, for filtering only.
+  - Client side (`directory::Agent`, driven by `client::Presence`): register at startup, refresh every `refresh_ms` (10 s) on a 30 s lease, so two refreshes can be lost before the user goes offline, register again once a whole lease has passed with no committed refresh, move, leave. Discovery answers are cached for `cache_ms` (1 s), dropping users whose lease ran out since; a move clears the cache.
+  - Events: `presence_register` (every applied write, with its outcome), `presence_move`, `presence_expire` (prunes) on nodes; `discovery_query` (latency, results, cached or not) on clients.
+- Evidence: tests for each query kind, the answer cap with the full match count, the indexes checked against the records during long random runs, identical digests on three replicas after 6,000 random writes, a node silenced for 2,000 writes converging after it catches up and matching a node rebuilt from the whole log, 5,000 users queried by zone and capability with the same answer on two nodes, and the agent and cache behaviour (`tests/agent.rs`).
