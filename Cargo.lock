@@ -123,6 +123,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 name = "client"
 version = "0.1.0"
 dependencies = [
+ "directory",
  "proto",
  "serde",
  "serde_json",
@@ -155,6 +156,14 @@ name = "ctl"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "proto",
+]
+
+[[package]]
+name = "directory"
+version = "0.1.0"
+dependencies = [
+ "incident",
  "proto",
 ]
 
@@ -301,6 +310,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "client",
+ "directory",
  "incident",
  "loadgen",
  "proto",

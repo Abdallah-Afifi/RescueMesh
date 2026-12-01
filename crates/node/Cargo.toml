@@ -26,6 +26,8 @@ clap.workspace = true
 sysinfo.workspace = true
 # Workstream D: the real state machine and planner rm-node runs.
 incident.workspace = true
+# Workstream C (Phase 2): the directory beside the incident state.
+directory.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 
 [lints]
