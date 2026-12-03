@@ -18,20 +18,8 @@ use proto::{
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
-
-// These integration tests start several real nodes and some deliberately saturate
-// every CPU core. Run them serially so one test cannot starve another test's
-// heartbeat, election, or operator-control timing.
-static RUNTIME_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-fn serial_runtime_test() -> MutexGuard<'static, ()> {
-    RUNTIME_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 fn config(test_no: u16) -> Config {
     // Distinct ports per test (tests run in parallel) and per process.
@@ -220,9 +208,24 @@ fn operator(cfg: &Config, node: NodeId, line: &str) -> String {
     out.trim().to_owned()
 }
 
+/// Sends a silence, retrying for up to 8 s while the coordinator refuses it
+/// because a peer became responsive too recently (`inject_margin_ms`, 5 s
+/// by default: DL-074). A settled view can come before that margin has
+/// passed, more often on a loaded machine; a fixed sleep would tie the test
+/// to the default margin.
+fn silence_when_allowed(cfg: &Config, node: NodeId, line: &str) -> String {
+    let t = Instant::now();
+    loop {
+        let answer = operator(cfg, node, line);
+        if !answer.contains("injection refused") || t.elapsed() > Duration::from_secs(8) {
+            return answer;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
 #[test]
 fn three_nodes_elect_a_coordinator_and_answer_clients_over_real_sockets() {
-    let _serial = serial_runtime_test();
     let cfg = config(0);
     let nodes = start(&cfg, 0, 2);
     wait_until(
@@ -261,7 +264,6 @@ fn three_nodes_elect_a_coordinator_and_answer_clients_over_real_sockets() {
 
 #[test]
 fn an_operator_silence_is_detected_the_others_keep_serving_and_the_node_rejoins() {
-    let _serial = serial_runtime_test();
     let cfg = config(1);
     let nodes = start(&cfg, 0, 2);
     wait_until("settled", Duration::from_secs(10), || {
@@ -332,7 +334,6 @@ fn an_operator_silence_is_detected_the_others_keep_serving_and_the_node_rejoins(
 
 #[test]
 fn silencing_the_coordinator_elects_a_new_one_and_fences_the_old() {
-    let _serial = serial_runtime_test();
     let cfg = config(2);
     let nodes = start(&cfg, 0, 2);
     wait_until("settled", Duration::from_secs(10), || {
@@ -361,16 +362,11 @@ fn silencing_the_coordinator_elects_a_new_one_and_fences_the_old() {
 
 #[test]
 fn no_false_suspicion_while_planning_saturates_every_core() {
-    let _serial = serial_runtime_test();
     let cfg = config(3);
     let cores = thread::available_parallelism().map_or(2, |n| n.get());
-    // Distribute the planning workers across the three local nodes. Their
-    // combined worker count saturates the machine, while avoiding a 3x
-    // oversubscription that can starve the dedicated heartbeat threads at
-    // the OS scheduler level (and create a test-host artifact rather than a
-    // failure-detector regression).
-    let workers_per_node = cores.div_ceil(3).max(1);
-    let nodes = start(&cfg, 20_000, workers_per_node);
+    // Each node gets as many spinning planning threads as the machine has
+    // cores, so the three nodes together oversubscribe the CPU threefold.
+    let nodes = start(&cfg, 20_000, cores);
     wait_until("settled", Duration::from_secs(10), || {
         settled(&nodes, "[1,2,3]")
     });
@@ -406,7 +402,6 @@ fn no_false_suspicion_while_planning_saturates_every_core() {
 
 #[test]
 fn a_node_waking_from_a_silence_does_not_suspect_its_peers() {
-    let _serial = serial_runtime_test();
     // Regression test: the heartbeat thread used to run its detectors
     // before restarting them when a silence ended during its receive wait,
     // so the woken node suspected both peers every time (DL-064).
@@ -435,15 +430,9 @@ fn a_node_waking_from_a_silence_does_not_suspect_its_peers() {
     wait_until("settled", Duration::from_secs(10), || {
         settled(&nodes, "[1,2,3]")
     });
-    // The replication layer deliberately refuses a new operator-injected
-    // failure for inject_margin_ms after a peer first becomes responsive.
-    // Reaching a settled view does not mean this safety window has elapsed.
-    // Let the initial membership stabilize before injecting the regression
-    // scenario, otherwise the test races the guard instead of testing wake-up.
-    thread::sleep(Duration::from_millis(5_500));
     let coord: u8 = field(&nodes[0].status(), "coordinator").parse().unwrap();
     let victim = NodeId::ALL.into_iter().find(|n| n.0 != coord).unwrap();
-    let answer = operator(&cfg, NodeId(coord), &format!("silence {} 1500", victim.0));
+    let answer = silence_when_allowed(&cfg, NodeId(coord), &format!("silence {} 1500", victim.0));
     assert!(answer.starts_with("ok"), "{answer}");
     wait_until("victim silenced", Duration::from_secs(2), || {
         field(&nodes[victim.index()].status(), "silenced") == "true"
@@ -477,7 +466,6 @@ fn a_node_waking_from_a_silence_does_not_suspect_its_peers() {
 
 #[test]
 fn the_load_knob_raises_one_nodes_cpu_and_stops_on_time() {
-    let _serial = serial_runtime_test();
     // The operator command behind `rm-ctl load` (DL-067), the status fields
     // the live demo reads, and a refusal the operator sees at once.
     let cfg = config(5);
@@ -485,11 +473,6 @@ fn the_load_knob_raises_one_nodes_cpu_and_stops_on_time() {
     wait_until("settled", Duration::from_secs(10), || {
         settled(&nodes, "[1,2,3]")
     });
-    // A settled membership view can precede the replication layer's
-    // inject_margin_ms safety window. Let every peer remain responsive long
-    // enough for that window to expire before this test exercises operator
-    // fault injection (the same guard is covered by the wake-up regression).
-    thread::sleep(Duration::from_millis(5_500));
     let answer = operator(&cfg, NodeId(2), "load 2 900 600");
     assert!(answer.starts_with("ok"), "{answer}");
     let s = nodes[1].status();
@@ -528,7 +511,7 @@ fn the_load_knob_raises_one_nodes_cpu_and_stops_on_time() {
     let victim = (1..=3)
         .find(|&id| id != coord)
         .expect("a non-coordinator node");
-    let answer = operator(&cfg, NodeId(coord), &format!("silence {victim} 20000"));
+    let answer = silence_when_allowed(&cfg, NodeId(coord), &format!("silence {victim} 20000"));
     assert!(answer.starts_with("ok"), "{answer}");
     let answer = operator(&cfg, NodeId(coord), "silence 2 1000");
     assert!(
