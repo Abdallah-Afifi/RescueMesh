@@ -979,3 +979,49 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
 - **Operator answers, second review (DL-083):** built with `serde_json`, so a client's endpoint cannot break the one-line JSON; `rm-ctl find` sends one timestamp to all nodes, so expiry is judged at the same moment, and reports every node even if one answers badly.
 - **Analysis, second review:** `analysis/presence.py` removes each machine's clock offset before comparing times across machines, as `analyze.py` does, and counts ignored writes apart.
 - Evidence: `crates/directory/tests/clocks.rs`. Four of its tests fail on the branch as reviewed: two fast users, a third of the writers fast, the old run's late refresh, and the move after a lapse. `a_majority_that_vanishes_without_leaving_is_still_pruned` guards the window's liveness, and `a_cut_answer_does_not_answer_a_larger_query` the cache fix. From the second review, four more fail on the first version of this fix and pass now: everyone leaves, then a 10-minute pause; everyone crashes, then a 10-minute or 1-day pause (new users online within three rounds either way); 20 fast users refreshing every second among 40 honest ones; a client whose clock was set back. Also `more_zones_than_allowed_are_refused_not_cut`, and an endpoint with quotes, a backslash and a newline in `phase2_localhost.rs`. All 20 tests of `cases.rs` pass unchanged.
+
+## DL-087. Offline operation completed: link states, outbox replay under original ids, catch-up, conflicts
+
+- Date: 2026-12-04. Status: agreed (A, completing E at the team's request). Phase 2 plan, decisions 9 to 11. Workstream E's first version (Sara, commit `0a8d1b4`) was merged with its outbox, version vectors and offline switch. An independent review found that it was an interface, not yet connected to the cloud, and that it had bugs:
+  - a queued write's sequence number was never completed, so `ackedUpTo` stalled for good (DL-048);
+  - there was no way to replay under the original request id;
+  - writes made while reconnecting were lost;
+  - the switch did not stop requests already in flight;
+  - version vectors were compared by request id, so a real concurrent update went unnoticed;
+  - the "reconciliation delay" measured the time spent offline.
+  The work was completed on the integration branch.
+- Decision (details in `docs/workstream-e-phase2.md` and `crates/client/src/offline.rs`):
+  - **Link states.** Each client process's link is Online, Offline or Reconnecting.
+    - Offline: new writes join the outbox under their own request id, and their sequence number stays outstanding. Reads are answered from the local cache if it can, otherwise refused, and take no sequence number. A request in flight stops being sent and its replies are ignored; a write among them joins the outbox under the same id.
+    - Reconnecting: new writes queue behind the outbox.
+    - Presence operations are not queued, so an offline user lapses from the directory.
+  - **Reconnect:**
+    1. catch up through `ChangesSince` from the cache's position;
+    2. log a `concurrent_update` for each queued update whose target the cloud changed after it was queued (the owner's change still goes in: decision 9);
+    3. replay the outbox in order, each request under its original id, which is idempotent through the request table (I1); log a `refused_on_replay` for each replay the cloud refuses, and drop and count entries whose TTL ran out;
+    4. go online, under the outbox lock, once the outbox is empty;
+    5. catch up again.
+    If the cloud cannot be reached, the link goes down again and the outbox keeps the rest.
+  - **The cache** holds the process's zones as last committed, each item with the log position of its last write. `Changes` now carries that position per item; it changes A's type (DL-082) before it was ever released. The cloud's position is the authority (decision 10). Version vectors are kept for peer copies (B).
+  - **The outbox** is also logged to a file, one JSON line per write, and emptied once drained.
+- Plan order changed: the plan's reconnection replayed first and caught up second. Catching up first is what lets a conflict be detected, because the client cannot learn the log position of its own replayed write. The second catch-up then brings in the replayed writes.
+- Cost measured in the smoke run (one client machine with 4 processes, 10 s offline episodes):
+  - median reconciliation delay 1.9, 3.4 and 6.1 s at 200, 400 and 800 ops/s;
+  - 583, 1,289 and 2,730 writes replayed per episode;
+  - 94–96% of offline reads answered from the cache.
+  The delay is mostly the outbox replayed one request at a time. That keeps each user's order and the queue rule simple. Replaying different users in parallel, each user in order, would shorten it; this is left as a known limit.
+- Load generator:
+  - Flags: `--offline-secs`, `--offline-every-secs`, `--offline-first-secs`, `--cache-sync-secs`.
+  - Each process takes its own link down; the cache is brought up to date every 2 s while online.
+  - The summary counts operations made offline apart, and they stay out of the latency histogram.
+- Also from the review of the merged branch:
+  - `runtime_localhost.rs`: the serial lock and the two fixed 5.5 s sleeps were removed (the file is back to about 6 s from 29 s), and the threefold CPU oversubscription in `no_false_suspicion_while_planning_saturates_every_core` is restored. A silence the coordinator refuses for its rejoin margin is retried for up to 8 s instead. Sara's view-equality check and non-coordinator victim are kept.
+  - The event kinds for B and D were removed; their owners add them.
+  - The design-matrix `offline.toml`, which the runner read as a plain Phase 1 run, was replaced by a real sweep.
+  - The root handoff file was folded into the docs.
+- Evidence:
+  - `crates/client/tests/offline.rs`: ids and `ackedUpTo` through queue and replay; a write in flight when the link goes down; writes made while reconnecting; obsolete entries.
+  - Unit tests in `offline.rs`.
+  - `an_offline_client_reads_its_cache_replays_its_writes_and_reports_the_conflict` against three real nodes, 6 of 6 runs.
+  - `analysis/test_phase2_offline.py`.
+  - The smoke run above: every episode reconciled.
