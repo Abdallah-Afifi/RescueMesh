@@ -124,6 +124,12 @@ pub enum OpCmd {
     /// The directory's digest at this node's applied position, for checking
     /// that the three copies agree (`rm-ctl directory`, DL-083).
     Directory(Sender<String>),
+    /// Who matches a discovery filter in this node's directory, for the
+    /// demo's peer-discovery step (`rm-ctl find`, DL-083).
+    Find {
+        filter: proto::PresenceFilter,
+        reply: Sender<String>,
+    },
     Silence {
         target: SilenceTarget,
         duration_ms: u64,
@@ -627,6 +633,7 @@ impl Net {
     }
 
     /// Operator commands, one per line (`rm-ctl`): `status`, `directory`,
+    /// `find <filter>`,
     /// `silence <1|2|3|coordinator|rank1> <duration_ms>`, or
     /// `load <threads> <duty_permille> <duration_ms>` (the load knob of this
     /// node; 0 threads stops it, 0 ms means until stopped). Answered even
@@ -651,6 +658,13 @@ impl Net {
         let cmd = match words.as_slice() {
             ["status"] => OpCmd::Status(tx),
             ["directory"] => OpCmd::Directory(tx),
+            ["find", rest @ ..] => match parse_filter(rest) {
+                Some(filter) => OpCmd::Find { filter, reply: tx },
+                None => {
+                    return "error: find online | zone <z> | cap <kind> | zone <z> cap <kind>"
+                        .into();
+                }
+            },
             ["silence", target, ms] => {
                 let Some(target) = parse_target(target) else {
                     return format!("error: unknown target {target:?}");
@@ -693,6 +707,37 @@ impl Net {
 fn answer_within(rx: &Receiver<String>, t: Duration) -> String {
     rx.recv_timeout(t)
         .unwrap_or_else(|_| "error: the node did not answer".into())
+}
+
+/// A resource kind by its name in any case: `medic`, `technician`,
+/// `security_officer`, `vehicle`, `generator`, `first_aid_kit`, `volunteer`.
+pub fn parse_kind(s: &str) -> Option<proto::ResourceKind> {
+    use proto::ResourceKind::*;
+    Some(
+        match s.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
+            "medic" => Medic,
+            "technician" => Technician,
+            "securityofficer" | "security" => SecurityOfficer,
+            "vehicle" => Vehicle,
+            "generator" => Generator,
+            "firstaidkit" | "firstaid" => FirstAidKit,
+            "volunteer" => Volunteer,
+            _ => return None,
+        },
+    )
+}
+
+/// `online`, `zone <z>`, `cap <kind>` or `zone <z> cap <kind>`.
+pub fn parse_filter(words: &[&str]) -> Option<proto::PresenceFilter> {
+    use proto::{PresenceFilter as F, ZoneId};
+    let zone = |z: &str| z.parse::<u16>().ok().map(ZoneId);
+    match words {
+        ["online"] => Some(F::Online),
+        ["zone", z] => Some(F::InZone(zone(z)?)),
+        ["cap", k] => Some(F::WithCapability(parse_kind(k)?)),
+        ["zone", z, "cap", k] => Some(F::InZoneWithCapability(zone(z)?, parse_kind(k)?)),
+        _ => None,
+    }
 }
 
 /// `1`, `2`, `3`, `coordinator` or `rank1`.

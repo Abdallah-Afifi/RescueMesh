@@ -240,6 +240,14 @@ async fn users_register_through_the_log_and_every_node_holds_the_same_directory(
         .await
         .unwrap();
     assert_eq!(medics.len(), 10, "users 0, 20, ..., 180");
+    // The operator's view (`rm-ctl find`): the same answer from every node.
+    for n in NodeId::ALL {
+        let a = operator(&cfg, n, "find zone 0 cap medic");
+        let v: serde_json::Value = serde_json::from_str(&a).unwrap_or_else(|_| panic!("{a}"));
+        assert_eq!(v["matched"], 10, "{n}: {a}");
+        assert_eq!(v["users"].as_array().unwrap().len(), 10);
+    }
+    assert!(operator(&cfg, NodeId(1), "find zone x").starts_with("error"));
     mw.shutdown();
 }
 

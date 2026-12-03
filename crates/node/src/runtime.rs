@@ -288,6 +288,10 @@ impl Core {
                 let _ = reply.send(self.directory_line());
                 return;
             }
+            Input::Operator(OpCmd::Find { filter, reply }) => {
+                let _ = reply.send(self.find_line(filter));
+                return;
+            }
             Input::Operator(OpCmd::Silence {
                 target,
                 duration_ms,
@@ -508,12 +512,9 @@ impl Core {
         );
     }
 
-    /// The directory digest as one line of JSON (`rm-ctl directory`).
-    /// Answered from applied state even while this node catches up, so the
-    /// demo can watch a rejoining node converge; `status` says whether it
-    /// is ACTIVE. The hash covers every stored record and does not depend
-    /// on the time; `online` is counted at this machine's wall clock.
-    fn directory_line(&self) -> String {
+    /// A read of this node's directory, as an operator asks it: at this
+    /// machine's wall clock, from applied state whatever the node's status.
+    fn operator_query(&self, q: proto::PresenceQuery) -> proto::OpResult {
         let wall_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
@@ -528,10 +529,57 @@ impl Core {
                 seq: 0,
             },
             sent_at_ms: wall_ms,
-            op: proto::Op::Query(proto::Query::Presence(proto::PresenceQuery::Digest)),
+            op: proto::Op::Query(proto::Query::Presence(q)),
         };
+        self.task.query(&req)
+    }
+
+    /// Who matches `filter` here, as one line of JSON (`rm-ctl find`): the
+    /// number that matched and the first 20 users, in `ClientId` order.
+    fn find_line(&self, filter: proto::PresenceFilter) -> String {
         let c = self.task.core();
-        match self.task.query(&req) {
+        match self.operator_query(proto::PresenceQuery::Find { filter, limit: 20 }) {
+            proto::OpResult::Presence(proto::PresenceAnswer::Users {
+                records,
+                matched,
+                applied,
+            }) => {
+                let users: Vec<String> = records
+                    .iter()
+                    .map(|r| {
+                        let caps: Vec<String> =
+                            r.capabilities.iter().map(|k| format!("\"{k:?}\"")).collect();
+                        format!(
+                            "{{\"user\":\"{}\",\"role\":\"{:?}\",\"zone\":{},\"caps\":[{}],\"endpoint\":\"{}\"}}",
+                            r.user,
+                            r.role,
+                            r.zone.0,
+                            caps.join(","),
+                            r.endpoint.addr.replace('"', "'")
+                        )
+                    })
+                    .collect();
+                format!(
+                    "{{\"node\":{},\"status\":\"{:?}\",\"applied\":{},\"matched\":{},\"users\":[{}]}}",
+                    self.id.0,
+                    c.status(),
+                    applied.0,
+                    matched,
+                    users.join(",")
+                )
+            }
+            other => format!("error: this node keeps no directory ({other:?})"),
+        }
+    }
+
+    /// The directory digest as one line of JSON (`rm-ctl directory`).
+    /// Answered from applied state even while this node catches up, so the
+    /// demo can watch a rejoining node converge; `status` says whether it
+    /// is ACTIVE. The hash covers every stored record and does not depend
+    /// on the time; `online` is counted at this machine's wall clock.
+    fn directory_line(&self) -> String {
+        let c = self.task.core();
+        match self.operator_query(proto::PresenceQuery::Digest) {
             proto::OpResult::Presence(proto::PresenceAnswer::Digest {
                 applied,
                 records,

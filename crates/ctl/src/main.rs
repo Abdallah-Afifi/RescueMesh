@@ -12,6 +12,7 @@
 //! rm-ctl --config config/local.toml load 2 --threads 8 --duration-ms 30000
 //! rm-ctl --config config/local.toml load 2 --threads 0
 //! rm-ctl --config config/local.toml directory
+//! rm-ctl --config config/local.toml find --zone 5 --capability medic
 //! ```
 //!
 //! `directory` asks every node for its directory digest and says whether
@@ -74,6 +75,16 @@ enum Cmd {
         #[arg(long, default_value_t = 0)]
         duration_ms: u64,
     },
+    /// Ask every node who is online in a zone, with a capability, or both,
+    /// and whether their answers agree (the peer-discovery demo).
+    Find {
+        #[arg(long)]
+        zone: Option<u16>,
+        /// medic, technician, security_officer, vehicle, generator,
+        /// first_aid_kit or volunteer.
+        #[arg(long)]
+        capability: Option<String>,
+    },
     /// Check that the three copies of the presence directory agree.
     Directory {
         /// Polls, 200 ms apart, looking for all nodes at one applied
@@ -81,6 +92,22 @@ enum Cmd {
         #[arg(long, default_value_t = 5)]
         tries: u32,
     },
+}
+
+/// `(applied, matched, users)` from one node's answer to `find`.
+fn find_answer(line: &str) -> Option<(u64, u64, Vec<String>)> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    let users = v
+        .get("users")?
+        .as_array()?
+        .iter()
+        .filter_map(|u| Some(u.get("user")?.as_str()?.to_owned()))
+        .collect();
+    Some((
+        v.get("applied")?.as_u64()?,
+        v.get("matched")?.as_u64()?,
+        users,
+    ))
 }
 
 /// One node's answer to `directory`.
@@ -324,6 +351,58 @@ fn main() -> ExitCode {
                 }
             }
             ExitCode::FAILURE
+        }
+        Cmd::Find { zone, capability } => {
+            let line = match (zone, capability.as_deref()) {
+                (None, None) => "find online".to_owned(),
+                (Some(z), None) => format!("find zone {z}"),
+                (None, Some(k)) => format!("find cap {k}"),
+                (Some(z), Some(k)) => format!("find zone {z} cap {k}"),
+            };
+            let mut answers = Vec::new();
+            for id in NodeId::ALL {
+                match ask(&cfg, id, &line) {
+                    Ok(a) if a.starts_with('{') => {
+                        println!("{a}");
+                        answers.push(find_answer(&a));
+                    }
+                    Ok(a) => {
+                        eprintln!("{id}: {a}");
+                        return ExitCode::FAILURE;
+                    }
+                    Err(e) => println!(
+                        "{{\"node\":{},\"error\":\"{}\"}}",
+                        id.0,
+                        e.replace('"', "'")
+                    ),
+                }
+            }
+            let answers: Vec<_> = answers.into_iter().flatten().collect();
+            if answers.len() < 2 {
+                println!("unknown: {} node(s) answered", answers.len());
+                return ExitCode::FAILURE;
+            }
+            if answers
+                .iter()
+                .all(|a| a.1 == answers[0].1 && a.2 == answers[0].2)
+            {
+                println!(
+                    "agree: {} nodes give the same {} user(s)",
+                    answers.len(),
+                    answers[0].1
+                );
+                ExitCode::SUCCESS
+            } else if answers.iter().all(|a| a.0 == answers[0].0) {
+                println!("DIFFER at the same log position {}", answers[0].0);
+                ExitCode::FAILURE
+            } else {
+                // Under churn the nodes may be a few entries apart; the
+                // digest checkpoints compare them exactly (rm-ctl directory).
+                println!(
+                    "differ, but the nodes are at different log positions (try again, or rm-ctl directory)"
+                );
+                ExitCode::FAILURE
+            }
         }
         Cmd::Directory { tries } => {
             let mut ds = Vec::new();
