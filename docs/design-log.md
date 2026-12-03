@@ -861,7 +861,7 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
 
 ## DL-078. Presence writes take the Phase 1 write path and carry the operation; the directory stays out of the snapshot
 
-- Date: 2026-12-01. Status: proposed (C), for review by B. Phase 2 plan, decisions 1 and 4.
+- Date: 2026-12-01. Status: proposed (C); reviewed by A, amended by DL-085; for review by B. Phase 2 plan, decisions 1 and 4.
 - Decision:
   - Register, refresh, move and deregister are ordinary writes (`Op::Presence`): claimed by MWBE, planned, proposed, committed and applied like any other request. Consistency on the three nodes, duplicate suppression by `reqID` (I1) and recovery after a rejoin come from Phase 1 unchanged.
   - The executor's plan only checks the request (zone, lease bounds, number of capabilities, endpoint length) and wraps it in `Write::Presence`, with the sender's `ClientId`, incarnation, request `seq` and timestamp (`directory::plan_presence`). The read set is empty.
@@ -876,7 +876,7 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
 
 ## DL-079. Presence time: applied at the client's timestamp, capped; queries at their own time
 
-- Date: 2026-12-01. Status: proposed (C), for review by B. Phase 2 plan, decision 2 (changed).
+- Date: 2026-12-01. Status: proposed (C); reviewed by A, amended by DL-085; for review by B. Phase 2 plan, decision 2 (changed).
 - Decision:
   - A write is applied at its client timestamp, capped at 5 s past the later of the user's own current expiry and the newest time any other recent writer was applied at (`Directory::time_of`). The record expires at that time plus the lease. Writes are recorded at the capped time, so an inflated timestamp never raises anyone else's cap.
   - A user is offline from `expires_at_ms` on. Queries filter at the query's own timestamp, like incident queries, so the same query gives the same answer on every node that applied the same entries.
@@ -888,7 +888,7 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
 
 ## DL-080. One record per user; a user's operations are ordered by its request sequence
 
-- Date: 2026-12-01. Status: proposed (C), for review by B. Phase 2 plan, decision 3 (refined).
+- Date: 2026-12-01. Status: proposed (C); reviewed by A, amended by DL-085; for review by B. Phase 2 plan, decision 3 (refined).
 - Decision:
   - The directory key is the user's `ClientId`; a request can only change its sender's record.
   - Each user has a mark: the incarnation, request `seq` and timestamp of the last applied write. It is kept after a deregistration, until pruned.
@@ -902,13 +902,13 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
 
 ## DL-081. Discovery queries, indexes and the client side
 
-- Date: 2026-12-01. Status: proposed (C), for review by B and E.
+- Date: 2026-12-01. Status: proposed (C); reviewed by A, amended by DL-085; for review by B and E.
 - Decision:
   - Queries (`Query::Presence`): online, in a zone, with a capability, in a zone with a capability, one user, and a digest. They are answered from applied state by any node, in `ClientId` order, at most `presence.max_answer` (500) records. Each answer also gives how many matched and the `seq` it reflects.
   - Indexes, kept in step with the records in the same apply step: zone → users, capability → users, (expiry, user). A zone-and-capability query walks the smaller of the two sets. Counting who is online reads the expiry index.
   - `PresenceQuery::Digest` returns the record count, the online count and an FNV-1a hash of every record, every mark and the pruning clock, for `rm-ctl directory` (A) and the demo's consistency check.
   - Capabilities are `ResourceKind`s (spec p. 4: "advertised capabilities/resources"). Roles are Member, Responder, Volunteer and Operator, for filtering only.
-  - Client side (`directory::Agent`, driven by `client::Presence`): register at startup, refresh every `refresh_ms` (10 s) on a 30 s lease, so two refreshes can be lost before the user goes offline, register again once a whole lease has passed with no committed refresh, move, leave. Discovery answers are cached for `cache_ms` (1 s), dropping users whose lease ran out since; a move clears the cache.
+  - Client side (`directory::Agent`, driven by `client::Presence`): register at startup, refresh every `refresh_ms` (10 s) on a 30 s lease, so one refresh can be lost without the user going offline (two in a row take it offline from its expiry until the next attempt; corrected 2026-12-04), register again once a whole lease has passed with no committed refresh, move, leave. Discovery answers are cached for `cache_ms` (1 s), dropping users whose lease ran out since; a move clears the cache.
   - Events: `presence_register` (every applied write, with its outcome), `presence_move`, `presence_expire` (prunes) on nodes; `discovery_query` (latency, results, cached or not) on clients.
 - Evidence: tests for each query kind, the answer cap with the full match count, the indexes checked against the records during long random runs, identical digests on three replicas after 6,000 random writes, a node silenced for 2,000 writes converging after it catches up and matching a node rebuilt from the whole log, 5,000 users queried by zone and capability with the same answer on two nodes, and the agent and cache behaviour (`tests/agent.rs`).
 - Amended 2026-12-03 by DL-085: `presence_move` only when a live record changes zone; the discovery cache respects the query's limit; a user's presence operations are sent one at a time; the refresher holds a weak reference. DL-083 adds digest checkpoints to the `Digest` answer.
@@ -923,7 +923,7 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - It is a read: answered by an ACTIVE node from applied state, left to the peers while catching up (DL-077), and may trail the coordinator by one replication round like every read (DL-019).
 - Not returned: an item written after `after` and pruned since. It expired at least `PRUNE_SLACK_MS` before the prune, so a client holding an older copy already sees it as expired by its own TTL or lease. An assignment written after its incident was pruned has no zone and cannot be asked for.
 - Alternatives: a per-client log of missed updates in the cloud (state per client, and the cloud would hold what the peer layer is for); replaying log entries (exposes the log format to clients, and pruned entries break it); returning whole zones (simple, but a client back after 20 s would fetch everything every time).
-- Evidence: `crates/incident/tests/changes.rs`, including a model check through 3,000 random writes and prunes from every starting position (it fails if a prune forgets to drop an item from the index), paging at limits 1 to 59 never splitting an entry, and `a_reconnecting_client_catches_up_with_changes_since` over real sockets.
+- Evidence: `crates/incident/tests/changes.rs`, including a model check through 3,000 random writes and prunes from every 97th starting position (it fails if a prune forgets to drop an item from the index), paging at limits 1, 2, 3, 4, 7 and 59 never splitting an entry, and `a_reconnecting_client_catches_up_with_changes_since` over real sockets.
 
 ## DL-083. Directory digests at fixed log positions; `rm-ctl directory` and `rm-ctl find`
 
@@ -933,7 +933,7 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - Every node records the directory's hash (DL-081) at each entry whose `seq` is a multiple of 1,024, after that entry's prune, and keeps the last 16. Positions and hashes depend only on the log, so they are comparable across nodes.
   - The operator command `directory` returns the node's status, applied position, record and online counts, current hash and checkpoints. `rm-ctl directory` polls the three nodes up to five times for one shared position, then falls back to the latest checkpoint all of them recorded, and prints `agree`, `DIFFER` or `unknown` (exit 0 only on agree).
   - The operator command `find online | zone Z | cap K | zone Z cap K` returns how many matched and the first 20 users; `rm-ctl find --zone --capability` asks every node and says whether they agree. It is for the demo; clients discover through `client::Presence`.
-  - Both are answered from applied state whatever the node's status, so the demo can watch a rejoining node converge; `status` in the answer says whether it is ACTIVE.
+  - Both are answered from applied state whatever the node's status, so the demo can watch a rejoining node converge; `status` in the answer says whether it is ACTIVE. Being operator views, they judge expiry (`online`, who `find` lists) by the answering machine's wall clock; clients' queries use their own timestamps. The hash and the checkpoints do not depend on any clock.
 - Cost: one pass over the directory per 1,024 entries on the core thread.
 - Evidence: `crates/directory/tests/checkpoints.rs` (same positions and hashes on a lagging and a current node; only the last 16 kept; a checkpoint equals the live hash at its position), `rm-ctl` unit tests for the comparison, and `phase2_localhost.rs`, where a node silenced for 3 s during churn agrees with the others at a checkpoint taken after it rejoined.
 
@@ -947,7 +947,7 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - The user's presence and its Phase 1 operations share one `Client`, so one `reqID` sequence. Registrations are spread over the warm-up (at most one refresh interval).
   - The published endpoint is `client<machine>.<process>:0`, naming the process whose peer listener will serve it (plan decision 5), until workstream B provides the listener.
   - The runners pass boolean `[loadgen]` keys as bare flags (`presence = true` → `--presence`).
-- Evidence: unit tests for the seeded profile and the endpoint length; the presence sweep (DL-086): every user registered and deregistered, and the three nodes applied the same writes.
+- Evidence: unit tests for the seeded profile and the endpoint length; a local run of the presence sweep's u1500 configuration with one client machine (`results/dev/presence-smoke`): all 500 users registered and deregistered, and the three nodes applied the same 3,521 presence writes with the same outcomes.
 
 ## DL-085. Review fixes to the directory before merging workstream C
 

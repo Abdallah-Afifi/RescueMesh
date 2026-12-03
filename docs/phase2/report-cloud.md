@@ -38,7 +38,7 @@ client machine (x3)                                  cloud node (x3), one proces
 
 ## 3. Consistency model: discovery, presence and catch-up
 
-**Presence writes are linearizable through the log.** Each is one committed entry. Every node applies the same entries in `seq` order with the same deterministic rules (C's `directory::table`), so after the same prefix every node holds the same directory. Duplicates of one request are suppressed by `reqID` (I1). Within one run of a client, later requests win (the request sequence orders them). Between runs of a client, the client's own timestamp decides (DL-080, DL-085).
+**Presence writes are totally ordered by the log.** Each is one committed entry. Every node applies the same entries in `seq` order with the same deterministic rules (C's `directory::table`), so after the same prefix every node holds the same directory. Duplicates of one request are suppressed by `reqID` (I1). Within one run of a client, later requests win (the request sequence orders them). Between runs of a client, the client's own timestamp decides (DL-080, DL-085).
 
 **Time comes from the log, not from any node.** A write is applied at the client's timestamp, capped at 5 s past the later of the user's own expiry and the median time of the other recent writers. Pruning uses the median of the recent writers. A recent writer is a user that wrote within the last `max(31, records)` presence writes, about one refresh round (DL-085). Expiry is judged at the query's own time. A minority of wrong clocks, even every user on one of the three client machines, cannot move a median, so it cannot hide, prune or shorten anyone else's record. A fast client can only keep its own record alive up to its clock lead.
 
@@ -84,7 +84,7 @@ No new library. Designed and written by the team:
 
 | Plan decision | What we did | Entry |
 |---|---|---|
-| 1. Directory writes through the log | Kept: ordinary writes on the Phase 1 path. Refresh batching, the fallback, was not needed at the loads measured. | DL-078, DL-086 |
+| 1. Directory writes through the log | Kept: ordinary writes on the Phase 1 path. Whether refresh batching, the fallback, is needed is decided by the presence sweep (Section 5). | DL-078, DL-086 |
 | 2. Expiry from a clamped committed clock | Changed by C: capped by the user's own expiry and the other writers' times. Then changed by A after review: medians over a window that grows with the directory, because the second-highest time let two fast clocks prune every honest record. | DL-079, DL-085 |
 | 3. Newer incarnation replaces | Changed: incarnations are random, so the client's timestamp decides; a late request from an old run is ignored even after a lapse. | DL-080, DL-085 |
 | 4. Presence outside the snapshot | Kept. | DL-078 |

@@ -12,7 +12,10 @@ For every run (a folder with meta.json and the nodes' and clients' event logs):
 - agreement: whether the three nodes applied exactly the same presence writes
   with the same outcomes, entry by entry;
 - discovery query latency (answers from a node, not the client's cache);
-- under a silence: presence writes committed while the node was silent.
+- under a silence: presence writes committed while the node was silent;
+- memory: the nodes' largest resident size, and how fast it grows, since the
+  log is held in memory and never truncated (DL-022), and log entries per
+  second (from the presence entries' log positions).
 
 Then one row per configuration: means over seeds with Student-t 95% intervals.
 Writes presence.md, presence-runs.csv and presence-latency.png into --out.
@@ -81,6 +84,7 @@ def analyse_run(run: Path) -> dict | None:
     # Nodes: when each applied each presence entry, and with what outcome.
     applied: dict[int, dict[tuple, tuple]] = {}
     silences = []
+    rss: dict[int, list[tuple[int, int]]] = defaultdict(list)
     for f in sorted(run.glob("cloud*-node.jsonl")):
         node = None
         mine: dict[tuple, tuple] = {}
@@ -93,6 +97,8 @@ def analyse_run(run: Path) -> dict | None:
                 silences.append([e["ts_ns"], None])
             elif k == "inject_end" and silences and silences[-1][1] is None:
                 silences[-1][1] = e["ts_ns"]
+            elif k == "resource_sample" and e.get("scope", "node") == "node" and "rss_bytes" in e:
+                rss[e.get("node", 0)].append((e["ts_ns"], e["rss_bytes"]))
         if node is not None:
             applied[node] = mine
 
@@ -117,6 +123,19 @@ def analyse_run(run: Path) -> dict | None:
         during_silence += sum(
             1 for key in common if start <= min(applied[n][key][0] for n in nodes) <= end
         )
+
+    # Memory over the measured window, per node: the largest size, and the
+    # growth from the first to the last sample in the window.
+    rss_max_mb, growth = math.nan, []
+    for samples in rss.values():
+        inside = [(t, b) for t, b in samples if window[0] <= t <= window[1]]
+        if inside:
+            rss_max_mb = max(x for x in (rss_max_mb, max(b for _, b in inside) / 2**20) if x == x)
+        if len(inside) >= 2 and inside[-1][0] > inside[0][0]:
+            mins = (inside[-1][0] - inside[0][0]) / 60e9
+            growth.append((inside[-1][1] - inside[0][1]) / 2**20 / mins)
+    seqs = sorted(key[0] for key in common if window[0] <= min(applied[n][key][0] for n in nodes) <= window[1])
+    log_rate = (seqs[-1] - seqs[0]) / span_s if len(seqs) >= 2 and span_s == span_s and span_s > 0 else math.nan
 
     p_lat = [x for op in PRESENCE_OPS for x in lat.get(op, [])]
     rep = lat.get("report_incident", [])
@@ -145,6 +164,9 @@ def analyse_run(run: Path) -> dict | None:
         "discovery_p50_ms": pct(disc_us, 50),
         "discovery_p99_ms": pct(disc_us, 99),
         "discovery_cached": disc_cached,
+        "rss_max_mb": rss_max_mb,
+        "rss_growth_mb_per_min": max(growth) if growth else math.nan,
+        "log_entries_per_s": log_rate,
         "silences": len(silences),
         "committed_during_silence": during_silence,
     }
@@ -171,6 +193,9 @@ COLUMNS = [
     ("converge_p99_ms", "convergence p99 (ms)"),
     ("discovery_p50_ms", "discovery p50 (ms)"),
     ("discovery_p99_ms", "discovery p99 (ms)"),
+    ("log_entries_per_s", "log entries/s"),
+    ("rss_max_mb", "node RSS max (MB)"),
+    ("rss_growth_mb_per_min", "node RSS growth (MB/min)"),
 ]
 
 

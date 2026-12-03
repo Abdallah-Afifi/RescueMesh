@@ -35,6 +35,9 @@ def make_run(root: Path, name: str, mismatch: bool = False, silence: bool = Fals
         if silence and node == 2:
             evs.append({"kind": "inject_start", "ts_ns": 103 * S, "node": node})
             evs.append({"kind": "inject_end", "ts_ns": 106 * S, "node": node})
+        # Two memory samples a minute apart in the window: 100 MB, then 160 MB.
+        evs.append({"kind": "resource_sample", "scope": "node", "node": node, "ts_ns": 100 * S, "rss_bytes": 100 * 2**20})
+        evs.append({"kind": "resource_sample", "scope": "node", "node": node, "ts_ns": 106 * S, "rss_bytes": 106 * 2**20})
         for seq in range(1, 9):
             outcome = "refreshed"
             if mismatch and node == 3 and seq == 4:
@@ -58,6 +61,10 @@ def test_a_run_gives_latency_convergence_and_agreement():
         # Node 3 applies each entry 2 ms after node 1.
         assert abs(r["converge_max_ms"] - 2.0) < 1e-9
         assert r["discovery_n"] == 5 and r["discovery_cached"] == 5
+        assert abs(r["rss_max_mb"] - 106) < 1e-9
+        assert abs(r["rss_growth_mb_per_min"] - 60) < 1e-6
+        # Entries 1..8 applied 1 s apart from 101 s; the window is 100-109 s.
+        assert abs(r["log_entries_per_s"] - 7 / 9) < 1e-9
 
 
 def test_a_differing_outcome_and_writes_during_a_silence_are_counted():
