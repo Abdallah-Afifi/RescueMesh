@@ -17,11 +17,12 @@ use crate::sampler::ProcSampler;
 use crate::summary::{Counts, WorkerSummary};
 use crate::workload::{Kind, Mix, UserGen};
 use client::hist::LatencyHist;
+use client::offline::OfflineManager;
 use client::rng::{Rng, seed_from};
 use client::{Client, EventLog, Middleware, Phase, SubmitError, fresh_incarnation, now_ms};
 use proto::config::Config;
 use proto::event::EventKind;
-use proto::{ClientId, Op, OpResult};
+use proto::{ClientId, Op, OpResult, ZoneId};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -44,10 +45,11 @@ enum Field {
     Refused,
     Retries,
     Dropped,
+    Offline,
 }
 
 #[derive(Default)]
-struct AtomicCounts([AtomicU64; 6]);
+struct AtomicCounts([AtomicU64; 7]);
 
 impl AtomicCounts {
     fn bump(&self, f: Field, by: u64) {
@@ -63,6 +65,7 @@ impl AtomicCounts {
             refused: g(Field::Refused),
             retries: g(Field::Retries),
             dropped_client: g(Field::Dropped),
+            offline: g(Field::Offline),
         }
     }
 }
@@ -141,12 +144,16 @@ async fn issue(
             eprintln!("cannot encode request: {e}");
             run.bump(measuring, Field::GaveUp, 1);
         }
-        // Offline outcomes are deliberately not counted as successful or
-        // gave-up cloud requests. A queued write is persisted for replay, and
-        // an unavailable read is a separate offline outcome; both remain
-        // outside the online completion counters rather than being mislabeled.
-        Err(SubmitError::QueuedOffline { .. })
-        | Err(SubmitError::OfflineReadUnavailable { .. }) => {}
+        // Made while the link was down (DL-087): a write queued for replay,
+        // a read from the cache, a presence operation not sent. Not a
+        // success or a failure of the cloud; counted apart, and kept out of
+        // the latency histogram.
+        Err(
+            SubmitError::QueuedOffline { .. }
+            | SubmitError::OfflineRead { .. }
+            | SubmitError::Offline
+            | SubmitError::WentOffline { .. },
+        ) => run.bump(measuring, Field::Offline, 1),
     }
 }
 
@@ -200,6 +207,59 @@ async fn open_loop(
         }
         // Wake at the next arrival, but at least every 100 ms to notice the end.
         time::sleep_until(next.min(now + Duration::from_millis(100))).await;
+    }
+}
+
+/// This process's offline episodes (DL-087): while online, keep the cache
+/// current; at each episode take the link down for `offline_secs`, then
+/// reconnect, retrying once a second until the cloud answers. At the end of
+/// the load, a process still offline reconnects so its outbox is replayed.
+async fn offline_loop(
+    mw: Middleware,
+    reader: Arc<Client>,
+    run: Arc<Run>,
+    params: crate::params::LoadParams,
+    mut rng: Rng,
+) {
+    let every = params.offline_every_secs;
+    let gap = |rng: &mut Rng| {
+        (every > 0.0).then(|| Instant::now() + Duration::from_secs_f64(rng.exp(every)))
+    };
+    let first = params
+        .offline_first_secs
+        .unwrap_or_else(|| if every > 0.0 { rng.exp(every) } else { 0.0 });
+    let mut next_off = Some(Instant::now() + Duration::from_secs_f64(first));
+    let sync = Duration::from_secs_f64(params.cache_sync_secs);
+    let mut next_sync = Instant::now() + sync;
+    let reconnect = |mw: Middleware, reader: Arc<Client>| async move {
+        for _ in 0..30 {
+            if mw.reconnect(&reader).await.is_ok() {
+                return;
+            }
+            time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    while !run.end_gen.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        if now >= next_sync {
+            let _ = mw.sync_cache(&reader).await;
+            next_sync = Instant::now() + sync;
+        }
+        if next_off.is_some_and(|t| now >= t) {
+            mw.go_offline();
+            time::sleep(Duration::from_secs_f64(params.offline_secs)).await;
+            reconnect(mw.clone(), reader.clone()).await;
+            next_off = gap(&mut rng);
+            next_sync = Instant::now() + sync;
+        }
+        let wake = next_off
+            .unwrap_or(next_sync)
+            .min(next_sync)
+            .min(now + Duration::from_millis(100));
+        time::sleep_until(wake).await;
+    }
+    if mw.is_offline() {
+        reconnect(mw, reader).await;
     }
 }
 
@@ -311,6 +371,32 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
         Vec::new()
     };
 
+    // Phase 2 offline episodes (DL-087): this process's offline state, and a
+    // client used only to bring its cache up to date.
+    let offline = (params.offline_secs > 0.0).then(|| {
+        let zones = (0..cfg.planner.zones.min(proto::MAX_CHANGE_ZONES as u16)).map(ZoneId);
+        let path = log
+            .path()
+            .with_file_name(format!("{machine_name}-{process}.outbox.jsonl"));
+        let m = Arc::new(OfflineManager::new(
+            format!("client{machine}.{process}"),
+            zones,
+            Some(path),
+            Some(log.clone()),
+        ));
+        mw.attach_offline_manager(m);
+        Arc::new(mw.client(ClientId {
+            machine,
+            process,
+            user: u32::MAX,
+        }))
+    });
+    if let Some(reader) = &offline {
+        // Start from the cloud's current state, so the first catch-up after
+        // an episode fetches only what that episode missed.
+        let _ = mw.sync_cache(reader).await;
+    }
+
     let sampler = tokio::spawn(sample_loop(log.clone(), mw.clone(), run.clone()));
     {
         let run = run.clone();
@@ -381,6 +467,22 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
             .collect()
     };
 
+    let offline_task = offline.clone().map(|reader| {
+        let rng = Rng::new(seed_from(&[
+            params.seed,
+            u64::from(machine),
+            u64::from(process),
+            0x0FF1,
+        ]));
+        tokio::spawn(offline_loop(
+            mw.clone(),
+            reader,
+            run.clone(),
+            params.clone(),
+            rng,
+        ))
+    });
+
     let drain = Duration::from_secs(params.drain_secs);
     match params.mode {
         Mode::Closed => {
@@ -448,8 +550,14 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
         }
     }
 
-    // The users leave the directory; wait for that within the drain period.
+    // The users leave the directory, and a process still offline reconnects
+    // and replays its outbox; wait for both within the drain period.
     let leave_by = Instant::now() + drain;
+    if let Some(mut t) = offline_task
+        && time::timeout_at(leave_by, &mut t).await.is_err()
+    {
+        t.abort();
+    }
     for mut t in presence_tasks {
         if time::timeout_at(leave_by, &mut t).await.is_err() {
             // Still leaving at the end of the drain: stop it, and with it

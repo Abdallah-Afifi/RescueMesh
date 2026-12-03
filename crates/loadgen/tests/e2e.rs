@@ -22,6 +22,10 @@ fn params(mode: Mode) -> LoadParams {
         presence: false,
         move_every_secs: 0.0,
         discover_every_secs: 0.0,
+        offline_secs: 0.0,
+        offline_every_secs: 0.0,
+        offline_first_secs: None,
+        cache_sync_secs: 2.0,
     }
 }
 

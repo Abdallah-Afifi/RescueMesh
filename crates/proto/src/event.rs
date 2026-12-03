@@ -117,28 +117,24 @@ pub enum EventKind {
     DiscoveryQuery,
 
     // Offline operation (Phase 2, workstream E)
-    /// A client process went offline; `client` identifies it.
+    /// A client process's link to the cloud went down (DL-087): `process`,
+    /// `queued`.
     OfflineStart,
-    /// The client process came back online.
+    /// It came back and reconnecting began: `offline_ms`, `queued`.
     OfflineEnd,
-    /// Reconnection finished: `replayed`, `committed_changes`,
-    /// `peer_updates`, `obsolete_dropped`, `conflicts`,
-    /// `reconciliation_delay_ms`, `final_cloud_seq`.
+    /// Reconnection finished (DL-087): `offline_ms`, `delay_ms` (from the
+    /// start of reconnecting to online), `replayed`, `already_committed`,
+    /// `obsolete_dropped`, `fetched`, `pages`, `concurrent_updates`,
+    /// `refused_on_replay`, `upto`.
     Reconciled,
-
-    // Peer layer and claims (Phase 2, workstreams B and D): the event schema
-    // of the plan's Section 3, not emitted until those are merged.
-    /// `update_id`, `hop`, `bytes`.
-    P2pSend,
-    /// `update_id`, `hop`, `duplicate`, `bytes`.
-    P2pReceive,
-    /// `update_id`, `hop`.
-    P2pForward,
-    /// A pending update for an offline peer was kept: `count`.
-    PendingHeld,
-    /// A pending update was dropped: `reason` (obsolete, limit), `count`.
-    PendingDropped,
-    /// `conflict_type`, `resource_id`.
+    /// A write made while the link was down joined the outbox: req, `op`,
+    /// `queued` (outbox length).
+    OfflineQueued,
+    /// A read made while the link was down: `op`, `cached` (answered from
+    /// the local cache) or not.
+    OfflineRead,
+    /// A conflict found while reconciling: req, `conflict_type`
+    /// (`concurrent_update`, `refused_on_replay`), `resource`.
     Conflict,
 }
 

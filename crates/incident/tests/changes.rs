@@ -110,12 +110,12 @@ impl Log {
 
 fn ids(c: &Changes) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    out.extend(c.incidents.iter().map(|i| format!("i{}", i.id)));
-    out.extend(c.resources.iter().map(|r| format!("r{}", r.id)));
+    out.extend(c.incidents.iter().map(|(i, _)| format!("i{}", i.id)));
+    out.extend(c.resources.iter().map(|(r, _)| format!("r{}", r.id)));
     out.extend(
         c.assignments
             .iter()
-            .map(|a| format!("a{}-{}", a.incident, a.resource)),
+            .map(|(a, _)| format!("a{}-{}", a.incident, a.resource)),
     );
     out
 }
@@ -140,9 +140,9 @@ fn from_zero_everything_in_the_zones_and_nothing_else() {
     log.put(vec![Write::PutResource(resource(r2, 6, T0, 4))]);
     let c = log.since(&[5], 0, 100);
     assert_eq!(c.incidents.len(), 1);
-    assert_eq!(c.incidents[0].id, i1);
+    assert_eq!(c.incidents[0].0.id, i1);
     assert_eq!(c.resources.len(), 1);
-    assert_eq!(c.resources[0].id, r1);
+    assert_eq!(c.resources[0].0.id, r1);
     assert!(c.complete);
     assert_eq!(c.upto, Seq(4));
     let both = log.since(&[5, 6, 5], 0, 100);
@@ -164,7 +164,7 @@ fn an_assignment_belongs_to_its_incidents_zone() {
     assert_eq!(c.assignments.len(), 1, "{c:?}");
     assert_eq!(c.incidents.len(), 1);
     assert!(c.resources.is_empty(), "the resource is in zone 9");
-    assert_eq!(log.since(&[9], 0, 100).resources[0].available, 3);
+    assert_eq!(log.since(&[9], 0, 100).resources[0].0.available, 3);
 }
 
 #[test]
@@ -176,7 +176,9 @@ fn an_item_appears_once_at_its_last_write() {
     let second = log.put(vec![Write::PutResource(resource(r, 3, T0, 2))]);
     let all = log.since(&[3], 0, 100);
     assert_eq!(all.resources.len(), 1);
-    assert_eq!(all.resources[0].available, 2);
+    assert_eq!(all.resources[0].0.available, 2);
+    // Its version is the log position of that last write.
+    assert_eq!(all.resources[0].1, second);
     // Asked from between the two writes: the newer one.
     assert_eq!(log.since(&[3], first.0, 100).resources.len(), 1);
     // Asked from the last write on: nothing.
@@ -286,7 +288,7 @@ fn an_incident_past_its_ttl_is_returned_as_expired() {
         IncidentStatus::Open,
     ))]);
     let c = log.since(&[4], 0, 10);
-    assert_eq!(c.incidents[0].status, IncidentStatus::Expired);
+    assert_eq!(c.incidents[0].0.status, IncidentStatus::Expired);
 }
 
 /// Random writes, rewrites and pruning against a model that remembers each

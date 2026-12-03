@@ -179,9 +179,11 @@ pub struct ChangesSince {
 /// it as expired by its own TTL or lease.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Changes {
-    pub incidents: Vec<Incident>,
-    pub resources: Vec<ResourceOffer>,
-    pub assignments: Vec<Assignment>,
+    /// Each with the log position of its last write, which a client keeps as
+    /// that copy's version (offline reconciliation, DL-087).
+    pub incidents: Vec<(Incident, crate::ids::Seq)>,
+    pub resources: Vec<(ResourceOffer, crate::ids::Seq)>,
+    pub assignments: Vec<(Assignment, crate::ids::Seq)>,
     /// The answer holds every change in `zones` up to this log position.
     /// The client asks again with `after = upto` for anything newer.
     pub upto: crate::ids::Seq,

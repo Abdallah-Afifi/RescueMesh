@@ -21,6 +21,11 @@ pub struct Counts {
     /// Open loop: arrivals not sent because the process was at `max_inflight`.
     /// Nonzero means the client machine, not the cloud, limited the load.
     pub dropped_client: u64,
+    /// Operations made while the process's link was down (DL-087): writes
+    /// queued for replay, reads answered from the cache or refused, presence
+    /// operations not sent.
+    #[serde(default)]
+    pub offline: u64,
 }
 
 impl Counts {
@@ -31,6 +36,7 @@ impl Counts {
         self.refused += o.refused;
         self.retries += o.retries;
         self.dropped_client += o.dropped_client;
+        self.offline += o.offline;
     }
 }
 

@@ -193,7 +193,7 @@ impl State {
             .filter_map(|z| self.changes.by_zone.get(z))
             .map(|at| at.range(from..).peekable())
             .collect();
-        let mut picked: Vec<Item> = Vec::new();
+        let mut picked: Vec<(Item, Seq)> = Vec::new();
         let mut upto = None;
         let mut complete = true;
         // Each round takes the lowest log position any zone still has to give.
@@ -202,12 +202,12 @@ impl State {
             .filter_map(|c| c.peek().map(|(s, _)| **s))
             .min()
         {
-            let mut group: Vec<Item> = Vec::new();
+            let mut group: Vec<(Item, Seq)> = Vec::new();
             for c in &mut cursors {
                 if let Some((s, items)) = c.peek()
                     && **s == seq
                 {
-                    group.extend(items.iter().copied());
+                    group.extend(items.iter().map(|&i| (i, seq)));
                     c.next();
                 }
             }
@@ -236,21 +236,21 @@ impl State {
             },
             complete,
         };
-        for item in picked {
+        for (item, at) in picked {
             match item {
                 Item::Incident(id) => {
                     if let Some(i) = self.incidents.get(&id) {
-                        out.incidents.push(as_of(i, now));
+                        out.incidents.push((as_of(i, now), at));
                     }
                 }
                 Item::Resource(id) => {
                     if let Some((r, _)) = self.snap.resources.get(&id) {
-                        out.resources.push(release_expired(r.clone(), now));
+                        out.resources.push((release_expired(r.clone(), now), at));
                     }
                 }
                 Item::Assignment(i, r) => {
                     if let Some(a) = self.assignments.get(&(i, r)) {
-                        out.assignments.push(a.clone());
+                        out.assignments.push((a.clone(), at));
                     }
                 }
             }

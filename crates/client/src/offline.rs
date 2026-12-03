@@ -1,23 +1,67 @@
-//! Best-effort offline client support (Phase 2, workstream E).
+//! Offline operation of one client process (Phase 2, workstream E; design
+//! log DL-087). Started by Sara (the outbox file, version vectors);
+//! completed in integration (DL-087) after review.
 //!
-//! This module deliberately keeps the offline queue independent of the cloud
-//! protocol additions owned by workstream A and the peer transport owned by B.
-//! `ReconnectBackend` is the narrow adapter those modules implement once their
-//! `ChangesSince` and pending-peer APIs are merged.
-
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+//! The process's link to the cloud is in one of three states:
+//!
+//! | Link | New writes | New reads | In flight |
+//! |---|---|---|---|
+//! | Online | sent | sent | as usual |
+//! | Offline | queued in the outbox under their own `ReqId` | answered from the local cache if it can, else refused | not sent again; replies ignored; writes join the outbox |
+//! | Reconnecting | queued behind the outbox, so order is kept | sent | as usual |
+//!
+//! Reconnecting ([`crate::Middleware::reconnect`]):
+//! 1. catch up from the cache's position through `ChangesSince`, so the
+//!    client sees what changed while it was away;
+//! 2. a queued update whose target the cloud changed after the update was
+//!    queued is a conflict (`concurrent_update`): the owner's change is
+//!    still replayed, since the owner is authoritative for its resource
+//!    (plan decision 9), and the conflict is logged;
+//! 3. replay the outbox in order, each request under its original `ReqId`.
+//!    The cloud's request table returns the stored result for one it had
+//!    already committed (invariant I1), so replay is idempotent. A replay
+//!    the cloud refuses (the resource expired meanwhile, say) is a
+//!    `refused_on_replay` conflict. An entry whose TTL ran out before it
+//!    could be replayed is obsolete and dropped;
+//! 4. catch up again, to include the replayed writes, and go online.
+//!
+//! The request's sequence number stays outstanding while it is queued, so
+//! `ackedUpTo` waits for it and the nodes keep its request-table row until
+//! the replay is answered (DL-048); it completes when the replay does, or
+//! when the entry is dropped as obsolete.
+//!
+//! The local cache holds the incidents, resources and assignments of the
+//! process's zones as the cloud last committed them, each with the log
+//! position of its last write. The cloud's log position is the authority
+//! for committed state (plan decision 10). Version vectors
+//! ([`VersionVector`]) are for copies that peers change while offline,
+//! which arrive with the peer layer (workstream B).
 
 use crate::eventlog::EventLog;
-use proto::event::EventKind;
+use crate::middleware::AckTracker;
+use proto::event::{Event, EventKind};
+use proto::{
+    Assignment, Changes, Incident, IncidentId, IncidentStatus, Op, OpResult, Query, Request,
+    ResourceId, ResourceOffer, Seq, ZoneId,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fs::OpenOptions;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
+use tokio::sync::watch;
 
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// ------------------------------------------------------------ version vectors
+
+/// Per-origin change counters for copies changed while disconnected (plan
+/// decision 10). Written by Sara; used by the peer layer once it exists.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct VersionVector(pub BTreeMap<String, u64>);
 
@@ -34,6 +78,7 @@ impl VersionVector {
         let e = self.0.entry(origin.into()).or_default();
         *e = e.saturating_add(1);
     }
+
     pub fn compare(&self, other: &Self) -> Causality {
         let keys: BTreeSet<_> = self.0.keys().chain(other.0.keys()).collect();
         let mut less = false;
@@ -51,6 +96,7 @@ impl VersionVector {
             (false, false) => Causality::Equal,
         }
     }
+
     pub fn merge(&mut self, other: &Self) {
         for (origin, count) in &other.0 {
             let current = self.0.entry(origin.clone()).or_default();
@@ -59,440 +105,460 @@ impl VersionVector {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct OfflineUpdate {
-    /// Original request ID. It is never regenerated during replay.
-    pub req_id: String,
-    pub kind: String,
-    pub payload: Value,
-    pub speculative: bool,
-    pub base_cloud_seq: u64,
-    pub version: VersionVector,
-    pub created_at_ms: u64,
-    /// Optional item expiry (TTL); expired work is discarded on reconnect.
-    pub expires_at_ms: Option<u64>,
+// ------------------------------------------------------------------ the link
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    Online,
+    Offline,
+    Reconnecting,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-struct OutboxFile {
-    updates: Vec<OfflineUpdate>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ReconcileStats {
-    pub replayed: usize,
-    pub committed_changes: usize,
-    pub peer_updates: usize,
-    pub obsolete_dropped: usize,
-    pub conflicts: usize,
-    pub final_cloud_seq: u64,
-}
-
-#[derive(Debug)]
-pub enum OfflineError {
-    Io(io::Error),
-    Json(serde_json::Error),
-    Backend(String),
-}
-impl std::fmt::Display for OfflineError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "offline outbox I/O: {e}"),
-            Self::Json(e) => write!(f, "offline outbox format: {e}"),
-            Self::Backend(e) => write!(f, "reconnect failed: {e}"),
+impl Link {
+    fn from_u8(v: u8) -> Link {
+        match v {
+            1 => Link::Offline,
+            2 => Link::Reconnecting,
+            _ => Link::Online,
         }
     }
 }
-impl std::error::Error for OfflineError {}
-impl From<io::Error> for OfflineError {
-    fn from(e: io::Error) -> Self {
-        Self::Io(e)
-    }
+
+// ------------------------------------------------------------------ the outbox
+
+/// One write made while the link was down, waiting for replay.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Queued {
+    /// The original request, `ReqId` included: replayed unchanged.
+    pub req: Request,
+    /// The cache's log position when it was queued: a change to its target
+    /// committed after this is concurrent with it.
+    pub base: Seq,
+    /// The item the write changes, if it already exists (an update).
+    pub target: Option<ResourceId>,
+    /// When the write stops mattering (the report's TTL, the offer's
+    /// lease); dropped as obsolete if not replayed by then.
+    pub expires_at_ms: Option<u64>,
+    pub queued_at_ms: u64,
+    /// The user's acknowledgment tracker, to complete the sequence number
+    /// when the replay is answered or the entry dropped. Not written to the
+    /// outbox file.
+    #[serde(skip)]
+    pub(crate) acks: Option<Arc<Mutex<AckTracker>>>,
 }
-impl From<serde_json::Error> for OfflineError {
-    fn from(e: serde_json::Error) -> Self {
-        Self::Json(e)
+
+impl Queued {
+    pub(crate) fn new(req: Request, base: Seq, acks: Arc<Mutex<AckTracker>>) -> Queued {
+        let (target, expires_at_ms) = match &req.op {
+            Op::ReportIncident { ttl_ms, .. } => {
+                (None, Some(req.sent_at_ms.saturating_add(*ttl_ms)))
+            }
+            Op::OfferResource { lease_ms, .. } => {
+                (None, Some(req.sent_at_ms.saturating_add(*lease_ms)))
+            }
+            Op::UpdateResource { resource, .. } => (Some(*resource), None),
+            _ => (None, None),
+        };
+        Queued {
+            req,
+            base,
+            target,
+            expires_at_ms,
+            queued_at_ms: crate::middleware::now_ms(),
+            acks: Some(acks),
+        }
+    }
+
+    /// Marks the request finished for `ackedUpTo`.
+    pub(crate) fn complete(&self) {
+        if let Some(acks) = &self.acks {
+            lock(acks).complete(self.req.id.seq);
+        }
     }
 }
 
-/// Adapter for cloud/peer APIs. Workstream A supplies committed catch-up;
-/// workstream B supplies pending peer deliveries. Replay must be idempotent
-/// because it receives the original `req_id`.
-pub trait ReconnectBackend {
-    fn replay(&mut self, update: &OfflineUpdate) -> Result<(), String>;
-    fn changes_since(
-        &mut self,
-        zones: &[String],
-        after_seq: u64,
-        limit: usize,
-    ) -> Result<(Vec<OfflineUpdate>, u64), String>;
-    fn take_pending_peer_updates(&mut self) -> Result<Vec<OfflineUpdate>, String>;
-    fn apply_committed(&mut self, update: &OfflineUpdate) -> Result<(), String>;
-    fn surface_conflict(
-        &mut self,
-        local: &OfflineUpdate,
-        remote: &OfflineUpdate,
-    ) -> Result<(), String>;
+// ------------------------------------------------------------------ the cache
+
+/// The cloud's committed state for this process's zones, as last fetched.
+#[derive(Debug, Clone, Default)]
+pub struct Cache {
+    /// Every change in the zones up to this log position has been applied.
+    pub upto: Seq,
+    pub incidents: BTreeMap<IncidentId, (Incident, Seq)>,
+    pub resources: BTreeMap<ResourceId, (ResourceOffer, Seq)>,
+    pub assignments: BTreeMap<(IncidentId, ResourceId), (Assignment, Seq)>,
 }
 
+impl Cache {
+    /// Applies one catch-up answer. Returns the number of items it carried.
+    pub fn apply(&mut self, c: &Changes) -> usize {
+        for (i, at) in &c.incidents {
+            self.incidents.insert(i.id, (i.clone(), *at));
+        }
+        for (r, at) in &c.resources {
+            self.resources.insert(r.id, (r.clone(), *at));
+        }
+        for (a, at) in &c.assignments {
+            self.assignments
+                .insert((a.incident, a.resource), (a.clone(), *at));
+        }
+        self.upto = self.upto.max(c.upto);
+        c.incidents.len() + c.resources.len() + c.assignments.len()
+    }
+
+    /// The log position of `id`'s last write, if cached.
+    pub fn version_of(&self, id: ResourceId) -> Option<Seq> {
+        self.resources
+            .get(&id)
+            .map(|(_, v)| *v)
+            .or_else(|| self.incidents.get(&id).map(|(_, v)| *v))
+    }
+
+    /// Answers a read from the cache, as of `now`, if the cache can: an item
+    /// it holds, or a zone it follows. `None` if it cannot (an unknown item
+    /// may simply not be cached).
+    pub fn answer(&self, q: &Query, zones: &BTreeSet<ZoneId>, now: u64) -> Option<OpResult> {
+        let live = |i: &Incident| i.reported_at_ms.saturating_add(i.ttl_ms) > now;
+        match q {
+            Query::Incident(id) => self.incidents.get(id).map(|(i, _)| {
+                let mut i = i.clone();
+                if !live(&i) && i.status != IncidentStatus::Resolved {
+                    i.status = IncidentStatus::Expired;
+                }
+                OpResult::Incident(Some(i))
+            }),
+            Query::IncidentsInZone(z) if zones.contains(z) => Some(OpResult::Incidents(
+                self.incidents
+                    .values()
+                    .filter(|(i, _)| i.zone == *z && live(i))
+                    .map(|(i, _)| i.clone())
+                    .collect(),
+            )),
+            Query::Resource(id) => self
+                .resources
+                .get(id)
+                .map(|(r, _)| OpResult::Resource(Some(r.clone()))),
+            _ => None,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.incidents.len() + self.resources.len() + self.assignments.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+// ------------------------------------------------------------------ manager
+
+/// What one reconnection did, also logged as a `reconciled` event.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReconcileStats {
+    /// How long the link was down, ms.
+    pub offline_ms: u64,
+    /// From the start of reconnecting to online again, ms: the
+    /// reconciliation delay.
+    pub delay_ms: u64,
+    pub replayed: usize,
+    /// Replays the cloud had already committed (it answered from its
+    /// request table): writes sent just before the link went down.
+    pub already_committed: usize,
+    pub obsolete_dropped: usize,
+    /// Committed items fetched by the catch-up reads.
+    pub fetched: usize,
+    pub pages: usize,
+    pub concurrent_updates: usize,
+    pub refused_on_replay: usize,
+    pub upto: Seq,
+}
+
+/// The offline state of one client process: the link, the outbox, the
+/// cache. Shared by every simulated user of the process (decision 11:
+/// the switch is per process).
 pub struct OfflineManager {
-    offline: AtomicBool,
-    outbox: Mutex<OutboxFile>,
-    path: PathBuf,
-    client_origin: String,
+    link: AtomicU8,
+    tx: watch::Sender<Link>,
+    pub(crate) outbox: Mutex<VecDeque<Queued>>,
+    pub(crate) cache: Mutex<Cache>,
+    zones: BTreeSet<ZoneId>,
+    /// Appended to on every queued write (one JSON line each), so the
+    /// outbox is logged locally (spec p. 3); rewritten empty once drained.
+    path: Option<PathBuf>,
+    origin: String,
     log: Option<Arc<EventLog>>,
+    went_offline: Mutex<Option<Instant>>,
 }
 
 impl OfflineManager {
-    pub fn open(
-        path: impl AsRef<Path>,
-        client_origin: impl Into<String>,
+    /// `origin` names the process in events (`client<m>.<p>`); `zones` are
+    /// the zones its cache follows (at most 64, `ChangesSince`'s limit).
+    pub fn new(
+        origin: impl Into<String>,
+        zones: impl IntoIterator<Item = ZoneId>,
+        path: Option<PathBuf>,
         log: Option<Arc<EventLog>>,
-    ) -> Result<Self, OfflineError> {
-        let path = path.as_ref().to_path_buf();
-        let state = if path.exists() {
-            serde_json::from_slice(&fs::read(&path)?)?
-        } else {
-            OutboxFile::default()
-        };
-        Ok(Self {
-            offline: AtomicBool::new(false),
-            outbox: Mutex::new(state),
+    ) -> OfflineManager {
+        let (tx, _) = watch::channel(Link::Online);
+        OfflineManager {
+            link: AtomicU8::new(0),
+            tx,
+            outbox: Mutex::new(VecDeque::new()),
+            cache: Mutex::new(Cache::default()),
+            zones: zones.into_iter().collect(),
             path,
-            client_origin: client_origin.into(),
+            origin: origin.into(),
             log,
-        })
-    }
-    pub fn is_offline(&self) -> bool {
-        self.offline.load(Ordering::Acquire)
-    }
-    pub fn set_offline(&self, value: bool) {
-        let previous = self.offline.swap(value, Ordering::AcqRel);
-        if previous != value {
-            self.emit(
-                if value {
-                    EventKind::OfflineStart
-                } else {
-                    EventKind::OfflineEnd
-                },
-                serde_json::json!({"client":self.client_origin}),
-            );
+            went_offline: Mutex::new(None),
         }
-    }
-    pub fn enqueue(
-        &self,
-        req_id: impl Into<String>,
-        kind: impl Into<String>,
-        payload: Value,
-        speculative: bool,
-        base_cloud_seq: u64,
-        expires_at_ms: Option<u64>,
-    ) -> Result<OfflineUpdate, OfflineError> {
-        let mut version = VersionVector::default();
-        version.increment(self.client_origin.clone());
-        let update = OfflineUpdate {
-            req_id: req_id.into(),
-            kind: kind.into(),
-            payload,
-            speculative,
-            base_cloud_seq,
-            version,
-            created_at_ms: now_ms(),
-            expires_at_ms,
-        };
-        let mut state = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.updates.iter().any(|u| u.req_id == update.req_id) {
-            state.updates.push(update.clone());
-            self.persist(&state)?;
-        }
-        Ok(update)
-    }
-    pub fn pending(&self) -> Vec<OfflineUpdate> {
-        self.outbox
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .updates
-            .clone()
     }
 
-    /// Reconnect order follows the Phase 2 contract: idempotent outbox replay,
-    /// cloud catch-up, pending peer deliveries, then causal merge. On any
-    /// backend error the outbox remains intact for a safe retry.
-    pub fn reconnect<B: ReconnectBackend>(
-        &self,
-        backend: &mut B,
-        zones: &[String],
-        last_cloud_seq: u64,
-        limit: usize,
-    ) -> Result<ReconcileStats, OfflineError> {
-        let mut stats = ReconcileStats::default();
-        let pending = self.pending();
-        let now = now_ms();
-        let mut retained = Vec::new();
-        for update in pending {
-            if update.expires_at_ms.is_some_and(|t| t <= now) {
-                stats.obsolete_dropped += 1;
-                continue;
-            }
-            backend.replay(&update).map_err(OfflineError::Backend)?;
-            stats.replayed += 1;
-            retained.push(update);
-        }
-        let (mut committed, seq) = backend
-            .changes_since(zones, last_cloud_seq, limit)
-            .map_err(OfflineError::Backend)?;
-        stats.committed_changes = committed.len();
-        stats.final_cloud_seq = seq;
-        let peer = backend
-            .take_pending_peer_updates()
-            .map_err(OfflineError::Backend)?;
-        stats.peer_updates = peer.len();
-        committed.extend(peer);
-        // Keep the latest local copy by req_id for causal comparison.
-        let locals: BTreeMap<_, _> = retained.iter().map(|u| (u.req_id.as_str(), u)).collect();
-        for remote in &committed {
-            if let Some(local) = locals.get(remote.req_id.as_str()) {
-                match local.version.compare(&remote.version) {
-                    Causality::Concurrent => {
-                        backend
-                            .surface_conflict(local, remote)
-                            .map_err(OfflineError::Backend)?;
-                        stats.conflicts += 1;
-                    }
-                    Causality::Before => backend
-                        .apply_committed(remote)
-                        .map_err(OfflineError::Backend)?,
-                    Causality::After | Causality::Equal => {}
-                }
-            } else {
-                backend
-                    .apply_committed(remote)
-                    .map_err(OfflineError::Backend)?;
-            }
-        }
-        // Successfully replayed items leave the outbox. A conflict is retained
-        // only as visible conflict evidence in the backend, not replayed again.
-        let mut state = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
-        state.updates.clear();
-        self.persist(&state)?;
-        self.emit(EventKind::Reconciled, serde_json::json!({"replayed":stats.replayed,"committed_changes":stats.committed_changes,"peer_updates":stats.peer_updates,"obsolete_dropped":stats.obsolete_dropped,"conflicts":stats.conflicts,"reconciliation_delay_ms":now.saturating_sub(retained.iter().map(|u|u.created_at_ms).min().unwrap_or(now)),"final_cloud_seq":stats.final_cloud_seq}));
-        self.offline.store(false, Ordering::Release);
-        Ok(stats)
+    pub fn link(&self) -> Link {
+        Link::from_u8(self.link.load(Ordering::Acquire))
     }
-    fn persist(&self, state: &OutboxFile) -> Result<(), OfflineError> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<Link> {
+        self.tx.subscribe()
+    }
+
+    pub(crate) fn set_link(&self, l: Link) {
+        self.link.store(l as u8, Ordering::Release);
+        self.tx.send_replace(l);
+    }
+
+    pub fn zones(&self) -> &BTreeSet<ZoneId> {
+        &self.zones
+    }
+
+    pub fn queued(&self) -> usize {
+        lock(&self.outbox).len()
+    }
+
+    pub fn cache_len(&self) -> usize {
+        lock(&self.cache).len()
+    }
+
+    pub fn cache_upto(&self) -> Seq {
+        lock(&self.cache).upto
+    }
+
+    /// The link goes down: from now on nothing reaches the cloud.
+    pub fn go_offline(&self) {
+        if self.link() == Link::Offline {
+            return;
         }
-        let tmp = self.path.with_extension("json.tmp");
-        let bytes = serde_json::to_vec_pretty(state)?;
+        *lock(&self.went_offline) = Some(Instant::now());
+        self.set_link(Link::Offline);
+        let queued = self.queued() as u64;
+        self.log_event(EventKind::OfflineStart, |e| e.field("queued", queued));
+    }
+
+    /// How long the link has been down, ms (0 if it is up).
+    pub(crate) fn offline_for_ms(&self) -> u64 {
+        lock(&self.went_offline).map_or(0, |t| t.elapsed().as_millis() as u64)
+    }
+
+    pub(crate) fn back(&self) {
+        *lock(&self.went_offline) = None;
+    }
+
+    /// Adds a write to the outbox and to the outbox file.
+    pub(crate) fn enqueue(&self, q: Queued, op_name: &str) {
+        if let Some(path) = &self.path {
+            let line = serde_json::to_string(&q).unwrap_or_default();
+            let wrote = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut f| writeln!(f, "{line}"));
+            if let Err(e) = wrote {
+                self.io_error(&e);
+            }
+        }
+        let req = q.req.id;
+        let mut outbox = lock(&self.outbox);
+        if outbox.iter().any(|x| x.req.id == req) {
+            return;
+        }
+        outbox.push_back(q);
+        let n = outbox.len() as u64;
+        drop(outbox);
+        self.log_event(EventKind::OfflineQueued, |e| {
+            e.req(&req).field("op", op_name).field("queued", n)
+        });
+    }
+
+    /// The outbox is drained: empty its file too.
+    pub(crate) fn truncate_file(&self) {
+        if let Some(path) = &self.path
+            && let Err(e) = std::fs::write(path, b"")
         {
-            let mut f = File::create(&tmp)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-        }
-        // `std::fs::rename` replaces an existing destination on Unix, but
-        // Windows generally rejects that operation. Preserve the normal
-        // atomic-rename path where it is supported, and use a Windows
-        // replacement fallback when the outbox already exists.
-        match fs::rename(&tmp, &self.path) {
-            Ok(()) => {}
-            Err(_rename_error) if cfg!(windows) && self.path.exists() => {
-                fs::remove_file(&self.path)?;
-                if let Err(retry_error) = fs::rename(&tmp, &self.path) {
-                    let _ = fs::remove_file(&tmp);
-                    return Err(OfflineError::Io(retry_error));
-                }
-            }
-            Err(rename_error) => {
-                let _ = fs::remove_file(&tmp);
-                return Err(OfflineError::Io(rename_error));
-            }
-        }
-        Ok(())
-    }
-    fn emit(&self, kind: EventKind, fields: Value) {
-        if let Some(log) = &self.log {
-            let mut event = log.event(kind);
-            if let Some(map) = fields.as_object() {
-                for (k, v) in map {
-                    event = event.field(k, v.clone());
-                }
-            }
-            log.emit(event);
+            self.io_error(&e);
         }
     }
-}
 
-pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    fn io_error(&self, e: &io::Error) {
+        let msg = e.to_string();
+        self.log_event(EventKind::OfflineQueued, |ev| ev.field("error", msg));
+    }
+
+    /// Logs an event of this process, if it has an event log.
+    pub(crate) fn log_event(&self, kind: EventKind, f: impl FnOnce(Event) -> Event) {
+        if let Some(log) = &self.log {
+            log.emit(f(log.event(kind).field("process", self.origin.clone())));
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use self::tempfile_dir::TempDir;
     use super::*;
-    struct Backend {
-        cloud: Vec<OfflineUpdate>,
-        peer: Vec<OfflineUpdate>,
-        replayed: Vec<String>,
-        conflicts: usize,
-    }
-    impl ReconnectBackend for Backend {
-        fn replay(&mut self, u: &OfflineUpdate) -> Result<(), String> {
-            self.replayed.push(u.req_id.clone());
-            Ok(())
-        }
-        fn changes_since(
-            &mut self,
-            _: &[String],
-            _: u64,
-            _: usize,
-        ) -> Result<(Vec<OfflineUpdate>, u64), String> {
-            Ok((self.cloud.clone(), 9))
-        }
-        fn take_pending_peer_updates(&mut self) -> Result<Vec<OfflineUpdate>, String> {
-            Ok(self.peer.clone())
-        }
-        fn apply_committed(&mut self, _: &OfflineUpdate) -> Result<(), String> {
-            Ok(())
-        }
-        fn surface_conflict(&mut self, _: &OfflineUpdate, _: &OfflineUpdate) -> Result<(), String> {
-            self.conflicts += 1;
-            Ok(())
+    use proto::{Category, ClientId, ReqId, ResourceKind, Severity};
+
+    fn req(seq: u64, op: Op) -> Request {
+        Request {
+            id: ReqId {
+                client: ClientId {
+                    machine: 1,
+                    process: 0,
+                    user: 3,
+                },
+                incarnation: 7,
+                seq,
+            },
+            sent_at_ms: 1_000,
+            op,
         }
     }
-    mod tempfile_dir {
-        use std::sync::atomic::{AtomicU64, Ordering};
 
-        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-
-        pub struct TempDir(std::path::PathBuf);
-
-        impl TempDir {
-            pub fn new() -> Self {
-                // Unit tests run concurrently. A process-ID-only directory
-                // lets tests delete or overwrite one another's outbox files.
-                loop {
-                    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-                    let path = std::env::temp_dir()
-                        .join(format!("rm-offline-{}-{id}", std::process::id()));
-                    match std::fs::create_dir(&path) {
-                        Ok(()) => return Self(path),
-                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                            // A previous interrupted test may have left this
-                            // directory behind, so try the next unique ID.
-                        }
-                        Err(error) => panic!("failed to create test temp dir: {error}"),
-                    }
-                }
-            }
-
-            pub fn path(&self) -> &std::path::Path {
-                &self.0
-            }
-        }
-
-        impl Drop for TempDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-    }
-    fn update(id: &str, origin: &str, n: u64) -> OfflineUpdate {
-        let mut v = VersionVector::default();
-        v.0.insert(origin.into(), n);
-        OfflineUpdate {
-            req_id: id.into(),
-            kind: "resource_update".into(),
-            payload: serde_json::json!({"x":1}),
-            speculative: true,
-            base_cloud_seq: 2,
-            version: v,
-            created_at_ms: now_ms(),
-            expires_at_ms: None,
-        }
-    }
     #[test]
     fn version_vectors_detect_concurrency_and_merge() {
-        let a = update("a", "a", 2).version;
-        let b = update("b", "b", 1).version;
+        let mut a = VersionVector::default();
+        a.increment("a");
+        a.increment("a");
+        let mut b = VersionVector::default();
+        b.increment("b");
         assert_eq!(a.compare(&b), Causality::Concurrent);
         let mut m = a.clone();
         m.merge(&b);
+        assert_eq!(m.compare(&a), Causality::After);
+        assert_eq!(a.compare(&m), Causality::Before);
         assert_eq!(m.0["b"], 1);
     }
+
     #[test]
-    fn outbox_is_durable_and_reqid_is_preserved() {
-        let d = TempDir::new();
-        let path = d.path().join("outbox.json");
-        {
-            let m = OfflineManager::open(&path, "client-1", None).unwrap();
-            m.set_offline(true);
-            m.enqueue(
-                "original/req/7",
-                "incident_report",
-                serde_json::json!({"a":1}),
-                false,
-                4,
-                None,
+    fn a_queued_write_knows_its_target_and_when_it_stops_mattering() {
+        let acks = Arc::new(Mutex::new(AckTracker::default()));
+        let report = Queued::new(
+            req(
+                1,
+                Op::ReportIncident {
+                    category: Category::Flooding,
+                    zone: ZoneId(2),
+                    severity: Severity(3),
+                    ttl_ms: 60_000,
+                    attachment: None,
+                },
+            ),
+            Seq(5),
+            acks.clone(),
+        );
+        assert_eq!((report.target, report.expires_at_ms), (None, Some(61_000)));
+        let rid = report.req.id;
+        let update = Queued::new(
+            req(
+                2,
+                Op::UpdateResource {
+                    resource: rid,
+                    available: 1,
+                    extend_lease_ms: None,
+                },
+            ),
+            Seq(5),
+            acks.clone(),
+        );
+        assert_eq!(update.target, Some(rid));
+        // Completing a queued request moves the watermark only when every
+        // earlier one is done.
+        update.complete();
+        assert_eq!(lock(&acks).watermark(), 0);
+        report.complete();
+        assert_eq!(lock(&acks).watermark(), 2);
+        let _ = ResourceKind::Medic;
+    }
+
+    #[test]
+    fn the_outbox_is_logged_to_a_file_and_emptied_once_drained() {
+        let dir = std::env::temp_dir().join(format!("rm-outbox-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("client1.0.outbox.jsonl");
+        let _ = std::fs::remove_file(&path);
+        let m = OfflineManager::new("client1.0", [ZoneId(1)], Some(path.clone()), None);
+        let acks = Arc::new(Mutex::new(AckTracker::default()));
+        let op = Op::UpdateResource {
+            resource: req(
+                9,
+                Op::Query(Query::Resource(
+                    req(1, Op::Query(Query::IncidentsInZone(ZoneId(0)))).id,
+                )),
             )
-            .unwrap();
-        }
-        let m = OfflineManager::open(&path, "client-1", None).unwrap();
-        assert_eq!(m.pending()[0].req_id, "original/req/7");
-    }
-    #[test]
-    fn reconnect_replays_before_catchup_and_clears_queue() {
-        let d = TempDir::new();
-        let m = OfflineManager::open(d.path().join("outbox.json"), "local", None).unwrap();
-        m.set_offline(true);
-        m.enqueue(
-            "r1",
-            "incident_report",
-            serde_json::json!({}),
-            false,
-            1,
-            None,
-        )
-        .unwrap();
-        let mut b = Backend {
-            cloud: vec![],
-            peer: vec![],
-            replayed: vec![],
-            conflicts: 0,
+            .id,
+            available: 1,
+            extend_lease_ms: None,
         };
-        let s = m.reconnect(&mut b, &[], 1, 100).unwrap();
-        assert_eq!(b.replayed, vec!["r1"]);
-        assert_eq!(s.replayed, 1);
-        assert!(m.pending().is_empty());
-        assert!(!m.is_offline());
-    }
-    #[test]
-    fn concurrent_version_conflict_is_surfaced() {
-        let d = TempDir::new();
-        let m = OfflineManager::open(d.path().join("outbox.json"), "local", None).unwrap();
         m.enqueue(
-            "same",
-            "resource_update",
-            serde_json::json!({}),
-            true,
-            1,
-            None,
-        )
-        .unwrap();
-        let mut remote = update("same", "remote", 1);
-        remote.version.0.insert("local".into(), 0);
-        let mut b = Backend {
-            cloud: vec![remote],
-            peer: vec![],
-            replayed: vec![],
-            conflicts: 0,
+            Queued::new(req(1, op.clone()), Seq(0), acks.clone()),
+            "update_resource",
+        );
+        // The same request twice (a retry moved to the outbox) is kept once.
+        m.enqueue(Queued::new(req(1, op), Seq(0), acks), "update_resource");
+        assert_eq!(m.queued(), 1);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let back: Queued = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(back.req.id.seq, 1, "the original request id is kept");
+        m.truncate_file();
+        assert!(std::fs::read_to_string(&path).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_cache_answers_what_it_holds_and_only_for_its_zones() {
+        let mut c = Cache::default();
+        let id = req(1, Op::Query(Query::IncidentsInZone(ZoneId(0)))).id;
+        let inc = Incident {
+            id,
+            owner: id.client,
+            category: Category::Flooding,
+            zone: ZoneId(2),
+            severity: Severity(3),
+            reported_at_ms: 1_000,
+            status: IncidentStatus::Open,
+            ttl_ms: 10_000,
+            attachment: None,
         };
-        let s = m.reconnect(&mut b, &[], 1, 100).unwrap();
-        assert_eq!(s.conflicts, 1);
-        assert_eq!(b.conflicts, 1);
+        let n = c.apply(&Changes {
+            incidents: vec![(inc.clone(), Seq(7))],
+            resources: vec![],
+            assignments: vec![],
+            upto: Seq(9),
+            complete: true,
+        });
+        assert_eq!((n, c.upto, c.version_of(id)), (1, Seq(9), Some(Seq(7))));
+        let zones: BTreeSet<ZoneId> = [ZoneId(2)].into();
+        assert_eq!(
+            c.answer(&Query::IncidentsInZone(ZoneId(2)), &zones, 5_000),
+            Some(OpResult::Incidents(vec![inc.clone()]))
+        );
+        assert_eq!(
+            c.answer(&Query::IncidentsInZone(ZoneId(3)), &zones, 5_000),
+            None
+        );
+        // Past its TTL the cached copy reads as expired, as the cloud would.
+        let Some(OpResult::Incident(Some(late))) = c.answer(&Query::Incident(id), &zones, 20_000)
+        else {
+            panic!()
+        };
+        assert_eq!(late.status, IncidentStatus::Expired);
     }
 }

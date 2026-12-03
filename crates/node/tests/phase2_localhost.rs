@@ -423,6 +423,9 @@ async fn a_reconnecting_client_catches_up_with_changes_since() {
     for _ in 0..3 {
         reporter.submit(report(4)).await.unwrap();
     }
+    // A read is answered by the first node to reply, which may trail the
+    // last commit by one replication round (DL-019): read once all agree.
+    tokio::task::block_in_place(|| digests_at_rest(&cfg));
     let before: Changes = changes(offline.submit(since(Seq(0))).await.unwrap().result);
     assert_eq!(before.incidents.len(), 3);
     assert!(before.complete);
@@ -434,13 +437,173 @@ async fn a_reconnecting_client_catches_up_with_changes_since() {
         new_ids.insert(done.req);
         reporter.submit(report(5 + k)).await.unwrap();
     }
+    tokio::task::block_in_place(|| digests_at_rest(&cfg));
     // Back: only what changed in zone 4 since its last answer.
     let after: Changes = changes(offline.submit(since(before.upto)).await.unwrap().result);
-    let got: BTreeSet<_> = after.incidents.iter().map(|i| i.id).collect();
+    let got: BTreeSet<_> = after.incidents.iter().map(|(i, _)| i.id).collect();
     assert_eq!(got, new_ids);
     assert!(after.complete && after.upto > before.upto);
     // Asked again from there: nothing new.
     let again: Changes = changes(offline.submit(since(after.upto)).await.unwrap().result);
     assert!(again.incidents.is_empty() && again.resources.is_empty());
     mw.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_offline_client_reads_its_cache_replays_its_writes_and_reports_the_conflict() {
+    // Workstream E's offline path against real nodes (DL-087).
+    use client::SubmitError;
+    use client::offline::{Link, OfflineManager};
+    let cfg = config(3);
+    let nodes = start(&cfg);
+    tokio::task::block_in_place(|| {
+        wait_until("settled", Duration::from_secs(10), || settled(&nodes))
+    });
+    let mw_a = Middleware::start(&cfg, None, 0xA4);
+    let mw_b = Middleware::start(&cfg, None, 0xB4);
+    assert!(mw_a.wait_connected(Duration::from_secs(5)).await);
+    assert!(mw_b.wait_connected(Duration::from_secs(5)).await);
+    let m = Arc::new(OfflineManager::new(
+        "client1.0",
+        [ZoneId(2), ZoneId(3)],
+        None,
+        None,
+    ));
+    mw_a.attach_offline_manager(m.clone());
+    let a = mw_a.client(ClientId {
+        machine: 1,
+        process: 0,
+        user: 1,
+    });
+    let reader = mw_a.client(ClientId {
+        machine: 1,
+        process: 0,
+        user: u32::MAX,
+    });
+    let b = mw_b.client(ClientId {
+        machine: 2,
+        process: 0,
+        user: 1,
+    });
+
+    // A offers a technician in zone 2 and reports an incident there.
+    let offer = a
+        .submit(Op::OfferResource {
+            kind: ResourceKind::Technician,
+            capacity: 4,
+            zone: ZoneId(2),
+            lease_ms: 300_000,
+        })
+        .await
+        .unwrap();
+    let rid = offer.req;
+    a.submit(Op::ReportIncident {
+        category: Category::Flooding,
+        zone: ZoneId(2),
+        severity: Severity(1),
+        ttl_ms: 120_000,
+        attachment: None,
+    })
+    .await
+    .unwrap();
+    tokio::task::block_in_place(|| digests_at_rest(&cfg));
+    mw_a.sync_cache(&reader).await.unwrap();
+    assert!(m.cache_len() >= 2);
+
+    // The link goes down. A changes its offer and reports in zone 3.
+    mw_a.go_offline();
+    let update = a
+        .submit(Op::UpdateResource {
+            resource: rid,
+            available: 1,
+            extend_lease_ms: None,
+        })
+        .await;
+    assert!(
+        matches!(update, Err(SubmitError::QueuedOffline { .. })),
+        "{update:?}"
+    );
+    let report = a
+        .submit(Op::ReportIncident {
+            category: Category::PowerOutage,
+            zone: ZoneId(3),
+            severity: Severity(2),
+            ttl_ms: 120_000,
+            attachment: None,
+        })
+        .await;
+    let Err(SubmitError::QueuedOffline { req: queued_report }) = report else {
+        panic!("{report:?}")
+    };
+    // Reads come from the cache.
+    match a
+        .submit(Op::Query(proto::Query::IncidentsInZone(ZoneId(2))))
+        .await
+    {
+        Err(SubmitError::OfflineRead { cached: Some(r) }) => {
+            assert!(
+                matches!(*r, OpResult::Incidents(ref v) if v.len() == 1),
+                "{r:?}"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Meanwhile B reports a network outage in zone 2: the planner gives it
+    // A's technician, which changes the resource A is updating offline.
+    let plan = b
+        .submit(Op::ReportIncident {
+            category: Category::NetworkOutage,
+            zone: ZoneId(2),
+            severity: Severity(1),
+            ttl_ms: 120_000,
+            attachment: None,
+        })
+        .await
+        .unwrap();
+    let OpResult::Planned(p) = &plan.result else {
+        panic!("{:?}", plan.result)
+    };
+    assert!(p.assignments.iter().any(|x| x.resource == rid), "{p:?}");
+    tokio::task::block_in_place(|| digests_at_rest(&cfg));
+
+    // Back: catch up, find the conflict, replay both writes under their
+    // original ids, catch up again.
+    let st = mw_a.reconnect(&reader).await.unwrap();
+    assert_eq!(m.link(), Link::Online);
+    assert_eq!(st.replayed, 2);
+    assert_eq!(st.concurrent_updates, 1, "{st:?}");
+    assert_eq!(st.refused_on_replay, 0);
+    assert!(
+        st.fetched >= 3,
+        "B's incident and A's changed resource, then A's own writes: {st:?}"
+    );
+    // Offer, report, and the two queued writes; the offline read took no number.
+    assert_eq!(
+        a.acked_up_to(),
+        4,
+        "every request, replays included, completed"
+    );
+    // The owner's change went in, and the unit given to B stays held.
+    let r = a
+        .submit(Op::Query(proto::Query::Resource(rid)))
+        .await
+        .unwrap();
+    let OpResult::Resource(Some(r)) = r.result else {
+        panic!()
+    };
+    // B's unit is still held (and A's own flooding report may hold one too):
+    // the owner asked for 1, so the offer shrinks to what is held.
+    assert!(r.holds.iter().any(|h| h.incident == plan.req), "{r:?}");
+    let held: u32 = r.holds.iter().map(|h| h.units).sum();
+    assert_eq!((r.capacity, r.available), (held.max(1), held.max(1) - held));
+    // A's offline report was committed under its original id and is now
+    // in A's cache.
+    let cached = a
+        .submit(Op::Query(proto::Query::Incident(queued_report)))
+        .await
+        .unwrap();
+    assert!(matches!(cached.result, OpResult::Incident(Some(_))));
+    mw_a.shutdown();
+    mw_b.shutdown();
 }

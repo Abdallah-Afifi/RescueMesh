@@ -23,14 +23,14 @@
 
 use crate::eventlog::EventLog;
 use crate::net::{ClientNet, NetConfig, Registration};
-use crate::offline::OfflineManager;
+use crate::offline::{Link, OfflineManager, Queued, ReconcileStats};
 use crate::rng::{Rng, seed_from};
 use proto::codec::{self, CodecError};
 use proto::config::{ClientCfg, Config};
 use proto::event::EventKind;
 use proto::{
-    ClientId, ClientMsg, ClientReq, NodeId, Op, OpResult, PROTOCOL_VERSION, ReplyBody, ReqId,
-    Request,
+    ChangesSince, ClientId, ClientMsg, ClientReq, MAX_CHANGE_ITEMS, NodeId, Op, OpResult,
+    PROTOCOL_VERSION, Query, ReplyBody, ReqId, Request,
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
@@ -225,7 +225,7 @@ impl Middleware {
             mw: self.clone(),
             id,
             next_seq: AtomicU64::new(0),
-            acks: Mutex::new(AckTracker::default()),
+            acks: Arc::new(Mutex::new(AckTracker::default())),
         }
     }
 
@@ -281,37 +281,248 @@ impl Middleware {
         }
     }
 
-    /// Attach the durable Phase 2 offline manager. It is shared by all users
-    /// simulated inside this client process.
+    /// Attaches the offline state of this process (Phase 2, DL-087). It is
+    /// shared by every simulated user of the process: the switch is per
+    /// process (plan decision 11).
     pub fn attach_offline_manager(&self, manager: Arc<OfflineManager>) {
-        *self.0.offline.lock().unwrap_or_else(|e| e.into_inner()) = Some(manager);
+        *lock(&self.0.offline) = Some(manager);
     }
 
-    /// Toggle the process-wide offline switch. The peer transport must share
-    /// the same manager/switch when its Phase 2 adapter is integrated.
-    pub fn set_offline(&self, offline: bool) {
-        if let Some(manager) = self
-            .0
-            .offline
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        {
-            manager.set_offline(offline);
+    pub fn offline_manager(&self) -> Option<Arc<OfflineManager>> {
+        lock(&self.0.offline).clone()
+    }
+
+    /// Whether the link to the cloud is down (offline or reconnecting).
+    pub fn is_offline(&self) -> bool {
+        self.offline_manager()
+            .is_some_and(|m| m.link() != Link::Online)
+    }
+
+    /// The link goes down: nothing more reaches the cloud, requests in
+    /// flight stop and their writes join the outbox (module `offline`).
+    /// Does nothing without an offline manager.
+    pub fn go_offline(&self) {
+        if let Some(m) = self.offline_manager() {
+            m.go_offline();
         }
     }
 
-    pub fn is_offline(&self) -> bool {
-        self.0
-            .offline
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .is_some_and(|manager| manager.is_offline())
+    /// Brings the cache up to date with what changed in its zones, through
+    /// `reader` (a client used only for these reads). Returns the items
+    /// fetched and the pages it took.
+    pub async fn sync_cache(&self, reader: &Client) -> Result<(usize, usize), SubmitError> {
+        let Some(m) = self.offline_manager() else {
+            return Ok((0, 0));
+        };
+        let zones: Vec<_> = m.zones().iter().copied().collect();
+        if zones.is_empty() {
+            // A process that follows no zones keeps no cache.
+            return Ok((0, 0));
+        }
+        let (mut fetched, mut pages) = (0, 0);
+        loop {
+            let after = lock(&m.cache).upto;
+            let op = Op::Query(Query::ChangesSince(ChangesSince {
+                zones: zones.clone(),
+                after,
+                limit: MAX_CHANGE_ITEMS,
+            }));
+            let done = reader.submit(op).await?;
+            match done.result {
+                OpResult::Changes(c) => {
+                    fetched += lock(&m.cache).apply(&c);
+                    pages += 1;
+                    if c.complete {
+                        return Ok((fetched, pages));
+                    }
+                }
+                other => {
+                    return Err(SubmitError::GaveUp {
+                        req: done.req,
+                        attempts: done.attempts,
+                        latency: done.latency,
+                        last_error: Some(format!("catch-up refused: {other:?}")),
+                    });
+                }
+            }
+        }
+    }
+
+    /// The link comes back: catch up, find conflicts, replay the outbox in
+    /// order under the original request IDs, catch up again, go online
+    /// (module `offline`). If the cloud cannot be reached, the link goes
+    /// down again, the outbox keeps what was not replayed, and the error is
+    /// returned so the caller can try later.
+    pub async fn reconnect(&self, reader: &Client) -> Result<ReconcileStats, SubmitError> {
+        let Some(m) = self.offline_manager() else {
+            return Ok(ReconcileStats::default());
+        };
+        if m.link() != Link::Offline {
+            return Ok(ReconcileStats::default());
+        }
+        let offline_ms = m.offline_for_ms();
+        let t0 = Instant::now();
+        m.set_link(Link::Reconnecting);
+        let queued = m.queued() as u64;
+        m.log_event(EventKind::OfflineEnd, |e| {
+            e.field("offline_ms", offline_ms).field("queued", queued)
+        });
+        let mut st = ReconcileStats {
+            offline_ms,
+            ..ReconcileStats::default()
+        };
+        let fail = |e: SubmitError| {
+            m.go_offline();
+            e
+        };
+
+        // 1. What changed while away.
+        let (f, p) = self.sync_cache(reader).await.map_err(fail)?;
+        st.fetched += f;
+        st.pages += p;
+
+        // 2. Queued updates whose target the cloud changed after they were
+        // queued: concurrent with them. The owner's change still goes in.
+        let concurrent: Vec<(ReqId, proto::ResourceId)> = {
+            let cache = lock(&m.cache);
+            lock(&m.outbox)
+                .iter()
+                .filter_map(|q| {
+                    let t = q.target?;
+                    (cache.version_of(t)? > q.base).then_some((q.req.id, t))
+                })
+                .collect()
+        };
+        for (req, resource) in &concurrent {
+            let resource = resource.to_string();
+            m.log_event(EventKind::Conflict, |e| {
+                e.req(req)
+                    .field("conflict_type", "concurrent_update")
+                    .field("resource", resource)
+            });
+        }
+        st.concurrent_updates = concurrent.len();
+
+        // 3. Replay in order. Writes made meanwhile join the back of the
+        // queue; the link goes online, under the queue's lock, only once it
+        // is empty, so no new write can overtake an older one.
+        loop {
+            let next = {
+                let outbox = lock(&m.outbox);
+                match outbox.front() {
+                    Some(q) => q.clone(),
+                    None => {
+                        m.set_link(Link::Online);
+                        break;
+                    }
+                }
+            };
+            if next.expires_at_ms.is_some_and(|t| t <= now_ms()) {
+                lock(&m.outbox).pop_front();
+                next.complete();
+                st.obsolete_dropped += 1;
+                continue;
+            }
+            let done = self.replay(&next).await.map_err(fail)?;
+            lock(&m.outbox).pop_front();
+            st.replayed += 1;
+            if let OpResult::Refused(why) = &done.result {
+                st.refused_on_replay += 1;
+                let (req, why) = (next.req.id, why.clone());
+                m.log_event(EventKind::Conflict, |e| {
+                    e.req(&req)
+                        .field("conflict_type", "refused_on_replay")
+                        .field("reason", why)
+                });
+            }
+        }
+        m.truncate_file();
+        m.back();
+
+        // 4. Catch up once more, to see the replayed writes committed. The
+        // link is up again; a failure here only leaves the cache behind.
+        if let Ok((f, p)) = self.sync_cache(reader).await {
+            st.fetched += f;
+            st.pages += p;
+        }
+        st.delay_ms = t0.elapsed().as_millis() as u64;
+        st.upto = lock(&m.cache).upto;
+        let s2 = st.clone();
+        m.log_event(EventKind::Reconciled, |e| {
+            e.field("offline_ms", s2.offline_ms)
+                .field("delay_ms", s2.delay_ms)
+                .field("replayed", s2.replayed as u64)
+                .field("obsolete_dropped", s2.obsolete_dropped as u64)
+                .field("fetched", s2.fetched as u64)
+                .field("pages", s2.pages as u64)
+                .field("concurrent_updates", s2.concurrent_updates as u64)
+                .field("refused_on_replay", s2.refused_on_replay as u64)
+                .field("upto", s2.upto.0)
+        });
+        Ok(st)
+    }
+
+    /// Sends a queued request again, unchanged. Completes its sequence
+    /// number when answered; leaves it outstanding if the cloud cannot be
+    /// reached, since the entry stays queued.
+    async fn replay(&self, q: &Queued) -> Result<Completed, SubmitError> {
+        let inner = &*self.0;
+        let acks = q
+            .acks
+            .clone()
+            .unwrap_or_else(|| Arc::new(Mutex::new(AckTracker::default())));
+        let ctx = ReqCtx {
+            op: op_name(&q.req.op),
+            phase: self.phase().as_str(),
+            req: q.req.clone(),
+            started: Instant::now(),
+        };
+        inner.submitted.fetch_add(1, Ordering::Relaxed);
+        inner.inflight.fetch_add(1, Ordering::Relaxed);
+        let mut reg = inner.net.register(q.req.id);
+        let out = self.drive(&ctx, &mut reg, &acks).await;
+        inner.inflight.fetch_sub(1, Ordering::Relaxed);
+        match &out {
+            Ok(c) => {
+                inner.completed.fetch_add(1, Ordering::Relaxed);
+                inner
+                    .retries
+                    .fetch_add(u64::from(c.attempts - 1), Ordering::Relaxed);
+                q.complete();
+            }
+            Err(SubmitError::Encode(_)) => q.complete(),
+            Err(SubmitError::GaveUp { attempts, .. }) => {
+                inner.gave_up.fetch_add(1, Ordering::Relaxed);
+                inner
+                    .retries
+                    .fetch_add(u64::from(attempts - 1), Ordering::Relaxed);
+            }
+            Err(_) => {}
+        }
+        out
     }
 
     pub fn shutdown(&self) {
         self.0.net.shutdown();
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Resolves when the link goes down; never, without an offline manager.
+async fn link_down(rx: &mut Option<tokio::sync::watch::Receiver<Link>>) {
+    let Some(rx) = rx else {
+        return std::future::pending().await;
+    };
+    loop {
+        if *rx.borrow_and_update() == Link::Offline {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            return std::future::pending().await;
+        }
     }
 }
 
@@ -399,12 +610,22 @@ pub enum SubmitError {
         last_error: Option<String>,
     },
     Encode(CodecError),
-    /// The request was durably queued while the process was disconnected.
+    /// The link is down: the write joined the outbox under this `ReqId` and
+    /// will be replayed when the process reconnects (DL-087).
     QueuedOffline {
         req: ReqId,
     },
-    /// Read-only operations are not queued; callers must use their local cache.
-    OfflineReadUnavailable {
+    /// The link is down: a read is not sent. `cached` is the local cache's
+    /// answer, if it has one.
+    OfflineRead {
+        cached: Option<Box<OpResult>>,
+    },
+    /// The link is down and this operation is not queued: a presence
+    /// operation, since a user that is offline should lapse from the
+    /// directory, not refresh it late.
+    Offline,
+    /// The link went down while this request was being sent.
+    WentOffline {
         req: ReqId,
     },
 }
@@ -426,10 +647,17 @@ impl fmt::Display for SubmitError {
             SubmitError::QueuedOffline { req } => {
                 write!(f, "request {req} was queued for replay after reconnect")
             }
-            SubmitError::OfflineReadUnavailable { req } => write!(
+            SubmitError::OfflineRead { cached } => write!(
                 f,
-                "read request {req} cannot reach the cloud while offline; use the local cache"
+                "offline: read {}",
+                if cached.is_some() {
+                    "answered from the local cache"
+                } else {
+                    "not answerable from the local cache"
+                }
             ),
+            SubmitError::Offline => write!(f, "offline: not sent"),
+            SubmitError::WentOffline { req } => write!(f, "{req}: the link went down"),
         }
     }
 }
@@ -449,7 +677,9 @@ pub struct Client {
     mw: Middleware,
     id: ClientId,
     next_seq: AtomicU64,
-    acks: Mutex<AckTracker>,
+    /// Shared with this user's queued writes, which complete their
+    /// sequence numbers when replayed (DL-087).
+    acks: Arc<Mutex<AckTracker>>,
 }
 
 impl Client {
@@ -477,6 +707,19 @@ impl Client {
     /// (coordinated omission). A `scheduled` time in the future counts as now.
     pub async fn submit_at(&self, op: Op, scheduled: Instant) -> Result<Completed, SubmitError> {
         let inner = &*self.mw.0;
+        let manager = self.mw.offline_manager();
+        // The link is down (DL-087): reads use the cache and take no
+        // sequence number; presence operations are not sent at all; other
+        // writes join the outbox below, under their own request id.
+        if let Some(m) = &manager {
+            let link = m.link();
+            if link == Link::Offline && !op.is_write() {
+                return Err(self.offline_read(m, &op));
+            }
+            if link != Link::Online && matches!(op, Op::Presence(_)) {
+                return Err(SubmitError::Offline);
+            }
+        }
         let seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let id = ReqId {
             client: self.id,
@@ -493,67 +736,102 @@ impl Client {
             },
             started: scheduled.min(Instant::now()),
         };
-        if let Some(manager) = inner
-            .offline
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            && manager.is_offline()
+        if let Some(m) = &manager
+            && m.link() != Link::Online
+            && ctx.req.op.is_write()
         {
-            if !ctx.req.op.is_write() {
-                return Err(SubmitError::OfflineReadUnavailable { req: id });
-            }
-            let payload = serde_json::to_value(&ctx.req.op)
-                .map_err(|e| SubmitError::Encode(CodecError::Encode(e.to_string())))?;
-            manager
-                .enqueue(id.to_string(), ctx.op, payload, false, 0, None)
-                .map_err(|e| SubmitError::Encode(CodecError::Encode(e.to_string())))?;
+            // Offline, or reconnecting with older writes still to replay.
+            self.queue(m, &ctx);
             return Err(SubmitError::QueuedOffline { req: id });
         }
         inner.submitted.fetch_add(1, Ordering::Relaxed);
         inner.inflight.fetch_add(1, Ordering::Relaxed);
         let mut reg = inner.net.register(id);
-        let out = self.drive(&ctx, &mut reg).await;
+        let out = self.mw.drive(&ctx, &mut reg, &self.acks).await;
         inner.inflight.fetch_sub(1, Ordering::Relaxed);
-        match &out {
+        let complete = || lock(&self.acks).complete(seq);
+        match out {
             Ok(c) => {
                 inner.completed.fetch_add(1, Ordering::Relaxed);
                 inner
                     .retries
                     .fetch_add(u64::from(c.attempts - 1), Ordering::Relaxed);
-                self.acks
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .complete(seq);
+                complete();
+                Ok(c)
             }
-            Err(SubmitError::GaveUp { attempts, .. }) => {
+            Err(e @ SubmitError::GaveUp { attempts, .. }) => {
                 inner.gave_up.fetch_add(1, Ordering::Relaxed);
                 inner
                     .retries
                     .fetch_add(u64::from(attempts - 1), Ordering::Relaxed);
-                self.acks
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .complete(seq);
+                complete();
+                Err(e)
             }
-            Err(SubmitError::Encode(_)) => {
-                self.acks
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .complete(seq);
+            // The link went down while it was being sent.
+            Err(SubmitError::WentOffline { .. }) => match &manager {
+                // A write may or may not have reached the cloud: queue it
+                // under the same id; the replay is idempotent (I1). Its
+                // sequence number stays outstanding until then.
+                Some(m) if ctx.req.op.is_write() && !matches!(ctx.req.op, Op::Presence(_)) => {
+                    self.queue(m, &ctx);
+                    Err(SubmitError::QueuedOffline { req: id })
+                }
+                Some(m) if !ctx.req.op.is_write() => {
+                    complete();
+                    Err(self.offline_read(m, &ctx.req.op))
+                }
+                _ => {
+                    complete();
+                    Err(SubmitError::Offline)
+                }
+            },
+            Err(e) => {
+                complete();
+                Err(e)
             }
-            // These variants are returned by the offline preflight above,
-            // before a request is registered or `drive` is called. Keep the
-            // arms explicit so this match remains exhaustive if SubmitError
-            // gains offline-specific variants.
-            Err(SubmitError::QueuedOffline { .. })
-            | Err(SubmitError::OfflineReadUnavailable { .. }) => {}
         }
-        out
     }
 
-    async fn drive(&self, ctx: &ReqCtx, reg: &mut Registration) -> Result<Completed, SubmitError> {
-        let inner = &*self.mw.0;
+    /// Puts a write in the outbox, keeping its sequence number outstanding.
+    fn queue(&self, m: &OfflineManager, ctx: &ReqCtx) {
+        let base = lock(&m.cache).upto;
+        m.enqueue(
+            Queued::new(ctx.req.clone(), base, self.acks.clone()),
+            ctx.op,
+        );
+    }
+
+    /// The local cache's answer to a read made while offline.
+    fn offline_read(&self, m: &OfflineManager, op: &Op) -> SubmitError {
+        let cached = match op {
+            Op::Query(q) => lock(&m.cache).answer(q, m.zones(), now_ms()),
+            _ => None,
+        };
+        let (name, hit) = (op_name(op), cached.is_some());
+        m.log_event(EventKind::OfflineRead, |e| {
+            e.field("op", name).field("cached", hit)
+        });
+        SubmitError::OfflineRead {
+            cached: cached.map(Box::new),
+        }
+    }
+}
+
+impl Middleware {
+    /// Sends a request and waits for its result, with retries. Stops with
+    /// `WentOffline` as soon as the link goes down: nothing more is sent and
+    /// later replies are not taken.
+    async fn drive(
+        &self,
+        ctx: &ReqCtx,
+        reg: &mut Registration,
+        acks: &Mutex<AckTracker>,
+    ) -> Result<Completed, SubmitError> {
+        let inner = &*self.0;
+        let mut link = self.offline_manager().map(|m| m.subscribe());
+        let went_offline = |l: Option<&tokio::sync::watch::Receiver<Link>>| {
+            l.is_some_and(|rx| *rx.borrow() == Link::Offline)
+        };
         let pol = &inner.policy;
         let id = ctx.req.id;
         let mut rng = Rng::new(seed_from(&[
@@ -563,11 +841,14 @@ impl Client {
             u64::from(id.incarnation),
             id.seq,
         ]));
-        let base = self.mw.base_timeout();
+        let base = self.base_timeout();
         let mut last_error = None;
 
         for attempt in 0..=pol.max_retries {
-            let frame = self.encode(&ctx.req)?;
+            if went_offline(link.as_ref()) {
+                return Err(SubmitError::WentOffline { req: id });
+            }
+            let frame = self.encode(&ctx.req, acks)?;
             inner.net.send_all(&frame);
             self.log_send(ctx, attempt);
             let attempt_start = Instant::now();
@@ -612,6 +893,9 @@ impl Client {
                         }
                     }
                     () = time::sleep_until(deadline) => break,
+                    () = link_down(&mut link) => {
+                        return Err(SubmitError::WentOffline { req: id });
+                    }
                 }
             }
             if attempt < pol.max_retries {
@@ -629,20 +913,20 @@ impl Client {
         })
     }
 
-    fn encode(&self, req: &Request) -> Result<Arc<[u8]>, SubmitError> {
+    fn encode(&self, req: &Request, acks: &Mutex<AckTracker>) -> Result<Arc<[u8]>, SubmitError> {
         let msg = ClientMsg::Req(ClientReq {
             version: PROTOCOL_VERSION,
             req: req.clone(),
-            rtt_us: self.mw.0.net.rtt_us(),
-            acked_up_to: self.acked_up_to(),
+            rtt_us: self.0.net.rtt_us(),
+            acked_up_to: lock(acks).watermark(),
         });
-        codec::encode_frame(self.mw.0.net.format(), &msg)
+        codec::encode_frame(self.0.net.format(), &msg)
             .map(Arc::from)
             .map_err(SubmitError::Encode)
     }
 
     fn log_send(&self, ctx: &ReqCtx, attempt: u32) {
-        if let Some(log) = &self.mw.0.log {
+        if let Some(log) = &self.0.log {
             log.emit(
                 log.event(EventKind::ClientSend)
                     .req(&ctx.req.id)
@@ -666,7 +950,7 @@ impl Client {
         latency: Duration,
         attempt_latency: Duration,
     ) {
-        if let Some(log) = &self.mw.0.log {
+        if let Some(log) = &self.0.log {
             let mut ev = log
                 .event(EventKind::ClientReply)
                 .req(&ctx.req.id)
@@ -684,7 +968,7 @@ impl Client {
     }
 
     fn log_retry(&self, ctx: &ReqCtx, attempt: u32, timeout: Duration) {
-        if let Some(log) = &self.mw.0.log {
+        if let Some(log) = &self.0.log {
             log.emit(
                 log.event(EventKind::ClientRetry)
                     .req(&ctx.req.id)
