@@ -158,9 +158,14 @@ def cmd_load(args):
     rate = args.rate / len(clients)
     for i, h in enumerate(clients, start=1):
         log = f"logs/{state['run_id']}/client{i}-loadgen{'-' + args.tag if args.tag else ''}.out"
+        # With --presence the users also register in the directory (demo step 6);
+        # registrations are spread over a 10 s warm-up.
+        presence = (" --presence " + " ".join(rs.DEMO_PRESENCE_FLAGS)) if args.presence else ""
+        warmup = 10 if args.presence else 0
         pid = h.spawn("rm-loadgen", f"run --config {cfg} --machine {i} --mode open --rate {rate:g} "
-                                    f"--processes {args.processes} --users {args.users} --warmup-secs 0 "
-                                    f"--duration-secs {args.secs} --drain-secs 3 --seed 7 --start-at-ms {start}", log)
+                                    f"--processes {args.processes} --users {args.users} --warmup-secs {warmup} "
+                                    f"--duration-secs {args.secs} --drain-secs 3 --seed 7 --start-at-ms {start}"
+                                    f"{presence}", log)
         state["loads"].append([i, pid])
     save(state)
     how_long = f"for {args.secs} s" if args.secs else "until the demo stops it"
@@ -406,6 +411,7 @@ def main(argv=None) -> int:
     p.add_argument("--processes", type=int, default=2)
     p.add_argument("--users", type=int, default=50)
     p.add_argument("--tag")
+    p.add_argument("--presence", action="store_true", help="the users also register in the directory")
     p = sub.add_parser("watch")
     p.add_argument("--secs", type=float, default=15)
     p.add_argument("--mark", type=mark_arg)

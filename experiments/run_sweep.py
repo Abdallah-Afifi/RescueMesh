@@ -596,6 +596,12 @@ LOADGEN_FLAGS = ["processes", "users", "mode", "rate", "think_ms", "mix", "max_i
                  "presence", "move_every_secs", "discover_every_secs"]
 
 
+# The live demo's presence load (demo step 6, peer discovery): a zone move
+# about every 30 s and a discovery query about every 10 s per user, so the
+# directory visibly changes (DL-084).
+DEMO_PRESENCE_FLAGS = ["--move-every-secs", "30", "--discover-every-secs", "10"]
+
+
 def loadgen_flags(lg: dict) -> list[str]:
     """The rm-loadgen flags for a run's [loadgen] table, in LOADGEN_FLAGS order.
     A boolean is a bare flag when true (`presence = true` -> `--presence`) and

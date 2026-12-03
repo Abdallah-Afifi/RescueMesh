@@ -516,6 +516,11 @@ def cmd_demo(args) -> int:
         argv = [binary("rm-loadgen"), "run", "--config", cfg_path, "--machine", args.role[-1], "--mode", "open",
                 "--rate", str(args.rate), "--processes", "2", "--users", "50", "--warmup-secs", "0",
                 "--duration-secs", "0", "--drain-secs", "3"]
+        if args.presence:
+            # Phase 2 demo step 6: 1,000 users per client machine in the directory.
+            argv[argv.index("--users") + 1] = "500"
+            argv[argv.index("--warmup-secs") + 1] = "10"
+            argv += ["--presence", *rs.DEMO_PRESENCE_FLAGS]
     print(f"{args.role}: {' '.join(argv[1:])}   (Ctrl-C to stop)")
 
     def interrupt(*_):
@@ -565,6 +570,8 @@ def main(argv=None) -> int:
     common(p, sweeps=False)
     p.add_argument("--rate", type=float, default=50, help="client roles: requests/s from this machine")
     p.add_argument("--auto-inject", action="store_true", help="cloud roles: automatic fault injection on")
+    p.add_argument("--presence", action="store_true",
+                   help="client roles: 1,000 users register in the directory (demo step 6, peer discovery)")
     p.add_argument("--force", action="store_true")
     args = ap.parse_args(argv)
     os.chdir(REPO)

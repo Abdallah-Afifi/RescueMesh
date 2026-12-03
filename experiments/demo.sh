@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Live demo of the four Phase 1 cloud scenarios (plus automatic injection).
+# Live demo of the four Phase 1 cloud scenarios (plus automatic injection) and
+# the Phase 2 peer-discovery scenario (step 6).
 #
 #   experiments/demo.sh --local                 # three nodes on this machine
 #   experiments/demo.sh                         # the six machines (experiments/machines.toml,
@@ -21,7 +22,8 @@
 #   --knob-threads T      burner threads (default 16; use at least the node's core count)
 #   --silence TARGET      coordinator (default) or rank1 or a node id
 #   --silence-ms MS       length of the silence (default 15000, at most 20000)
-#   --skip-auto           skip the last step (automatic fault injection by the cloud)
+#   --skip-auto           skip step 5 (automatic fault injection by the cloud)
+#   --skip-discovery      skip step 6 (peer discovery: users in the replicated directory)
 #   --preflight / --no-preflight
 #                         check commit, binaries, clocks and ports on all hosts first
 #                         (default: on for the six machines, off with --local)
@@ -40,7 +42,7 @@ set -u
 cd "$(dirname "$0")/.."
 PYTHON=${PYTHON:-python3}
 LOCAL=0; ATTACH=0; MACHINES=experiments/machines.toml; CONFIG=""; PAUSE=0; RATE=150; BURST_X=4; TOP_K=""
-KNOB_NODE=2; KNOB_THREADS=16; SILENCE=coordinator; SILENCE_MS=15000; AUTO=1; KEEP=0; PREFLIGHT=""
+KNOB_NODE=2; KNOB_THREADS=16; SILENCE=coordinator; SILENCE_MS=15000; AUTO=1; DISCOVERY=1; KEEP=0; PREFLIGHT=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -57,6 +59,7 @@ while [ $# -gt 0 ]; do
     --silence) SILENCE=$2; shift ;;
     --silence-ms) SILENCE_MS=$2; shift ;;
     --skip-auto) AUTO=0 ;;
+    --skip-discovery) DISCOVERY=0 ;;
     --preflight) PREFLIGHT=1 ;;
     --no-preflight) PREFLIGHT=0 ;;
     --keep) KEEP=1 ;;
@@ -233,6 +236,37 @@ elif [ $AUTO = 1 ]; then
   h "${SETUP[@]}" || { cleanup; exit 1; }
   h load --rate "$RATE"
   h watch --secs 60
+fi
+
+# ------------------------------------------------------------------ 6 (Phase 2)
+if [ $DISCOVERY = 1 ]; then
+  banner "6. Peer discovery" \
+"Simulated users register in the Discovery Service: role, zone, endpoint and
+capabilities. Every register, refresh (every 10 s) and zone move (about every
+30 s) is a committed write in the replicated log, so all three nodes apply the
+same changes in the same order. Below: who is in a zone, who offers a
+capability, asked of every node; then a hash of each node's whole directory."
+  if [ $ATTACH = 1 ]; then
+    say "the users come from the client machines: restart each client role with
+   python3 experiments/lab_run.py demo --role clientN --config $CONFIG --presence"
+    pause
+  else
+    h load --rate 20 --processes 2 --users 500 --tag presence --presence
+    say "1,000 users per client machine are registering (spread over 10 s)"
+    sleep 12
+  fi
+  say "who is in zone 3? (asked of each node)"
+  h ctl find --zone 3
+  pause
+  say "who in zone 3 is a medic?"
+  h ctl find --zone 3 --capability medic
+  pause
+  say "who anywhere has a vehicle?"
+  h ctl find --capability vehicle
+  pause
+  say "the whole directory on each node: same hash at the same log position
+   (under churn: at the latest checkpoint all three recorded, every 1,024 entries)"
+  h ctl directory
 fi
 
 banner "Done" "Event logs of this demo are under logs/demo-*/ on every machine;
