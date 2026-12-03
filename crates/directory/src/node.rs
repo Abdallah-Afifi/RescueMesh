@@ -181,7 +181,7 @@ impl<S: StateMachine> PresenceState<S> {
     pub fn new(inner: S, cfg: &DirCfg) -> PresenceState<S> {
         PresenceState {
             inner,
-            dir: Directory::new(),
+            dir: Directory::new().with_count_every(cfg.presence.refresh_ms),
             max_answer: cfg.presence.max_answer,
             sink: None,
             checkpoints: VecDeque::new(),

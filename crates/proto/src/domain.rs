@@ -151,16 +151,18 @@ pub enum Query {
     ChangesSince(ChangesSince),
 }
 
-/// Most zones one [`Query::ChangesSince`] may name.
+/// Most distinct zones one [`Query::ChangesSince`] may name; more is refused.
 pub const MAX_CHANGE_ZONES: usize = 64;
-/// Most items one [`Changes`] answer carries, whatever the request's `limit`.
+/// The largest `limit` a [`Query::ChangesSince`] may ask for. An answer is
+/// never cut inside one log entry, so it can exceed the limit by the items
+/// of one entry.
 pub const MAX_CHANGE_ITEMS: u32 = 1_000;
 
 /// A catch-up read: every incident and resource in `zones`, and every
 /// assignment to an incident in `zones`, written after log position `after`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangesSince {
-    /// At most [`MAX_CHANGE_ZONES`]; duplicates are ignored.
+    /// At most [`MAX_CHANGE_ZONES`] distinct zones; duplicates are ignored.
     pub zones: Vec<ZoneId>,
     /// The `upto` of the client's previous answer, or 0 for everything.
     pub after: crate::ids::Seq,

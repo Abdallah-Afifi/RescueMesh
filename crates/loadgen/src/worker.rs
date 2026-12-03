@@ -444,8 +444,12 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
 
     // The users leave the directory; wait for that within the drain period.
     let leave_by = Instant::now() + drain;
-    for t in presence_tasks {
-        let _ = time::timeout_at(leave_by, t).await;
+    for mut t in presence_tasks {
+        if time::timeout_at(leave_by, &mut t).await.is_err() {
+            // Still leaving at the end of the drain: stop it, and with it
+            // its refresher (which holds only a weak reference).
+            t.abort();
+        }
     }
     phases.abort();
     sampler.abort();

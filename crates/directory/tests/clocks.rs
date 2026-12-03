@@ -141,7 +141,7 @@ fn a_whole_fast_machine_short_of_half_the_writers_cannot_either() {
 }
 
 #[test]
-fn a_fast_client_stays_listed_at_most_its_lead_past_its_last_refresh() {
+fn a_fast_client_moves_only_its_own_record() {
     let lead = 3_600_000;
     let (n, now, _) = run(20, 1, lead, 10);
     let fast = &n.dir.records()[&user(2, 0)];
@@ -256,4 +256,132 @@ fn a_majority_that_vanishes_without_leaving_is_still_pruned() {
         "the clock follows the living"
     );
     n.dir.check_indexes().unwrap();
+}
+
+fn op_lease(zone: u16, register: bool, lease_ms: u64) -> PresenceOp {
+    match op(zone, register) {
+        PresenceOp::Register { info, .. } => PresenceOp::Register { info, lease_ms },
+        PresenceOp::Refresh { info, .. } => PresenceOp::Refresh { info, lease_ms },
+        other => other,
+    }
+}
+
+#[test]
+fn after_everyone_leaves_and_a_long_pause_a_new_user_is_online_at_once() {
+    // Second review (DL-085): the window kept the leavers' times, capped
+    // new writes into the past, and the lag fed on itself for minutes.
+    let mut n = Node::new();
+    for u in 0..40 {
+        n.apply(user(1, u), 1, 1, T0, op(1, true));
+    }
+    for u in 0..40 {
+        n.apply(user(1, u), 1, 2, T0 + 1_000, PresenceOp::Deregister);
+    }
+    let later = T0 + 600_000;
+    assert_eq!(
+        n.apply(user(2, 0), 1, 1, later, op(1, true)),
+        Outcome::Registered
+    );
+    assert_eq!(n.online(later + 1), vec![user(2, 0)]);
+}
+
+/// The round from which ten users arriving `pause_ms` after 40 others
+/// crashed (without leaving) are all online.
+fn visible_after_crash(pause_ms: u64) -> Option<u64> {
+    let mut n = Node::new();
+    for u in 0..40 {
+        n.apply(user(1, u), 1, 1, T0, op(1, true));
+    }
+    let start = T0 + pause_ms;
+    for round in 0..12u64 {
+        let now = start + round * REFRESH;
+        for u in 0..10 {
+            n.apply(user(2, u), 1, round + 1, now, op(2, round == 0));
+        }
+        n.others(100);
+        if n.online(now + 1).iter().filter(|u| u.machine == 2).count() == 10 {
+            return Some(round);
+        }
+    }
+    None
+}
+
+#[test]
+fn after_everyone_crashes_new_users_are_online_within_three_rounds_however_long_the_pause() {
+    // Second review (DL-085): the crashed users' times held the clock back,
+    // and catching up took about 0.4 x the pause (hours after a day). Now
+    // the dead leave the sample after two rounds and the next refresh is
+    // applied as sent, whatever the pause.
+    for pause in [600_000, 86_400_000] {
+        let r = visible_after_crash(pause);
+        assert!(
+            r.is_some_and(|r| r <= 3),
+            "pause {pause} ms: visible from round {r:?}"
+        );
+    }
+}
+
+#[test]
+fn a_fast_minority_that_writes_often_cannot_take_over_the_clock() {
+    // Second review (DL-085): 20 users 10 minutes ahead, refreshing every
+    // second on a 2 s lease (allowed), among 40 honest users. Counting every
+    // write let them fill the window.
+    let mut n = Node::new();
+    let mut ignored = 0;
+    for second in 0..600u64 {
+        let now = T0 + second * 1_000;
+        if second % 10 == 0 {
+            let k = second / 10 + 1;
+            for u in 0..40 {
+                if !n
+                    .apply(user(1, u), 1, k, now + u64::from(u), op(1, k == 1))
+                    .changed()
+                {
+                    ignored += 1;
+                }
+            }
+        }
+        for u in 0..20 {
+            n.apply(
+                user(2, u),
+                1,
+                second + 1,
+                now + 600_000,
+                op_lease(2, second == 0, 2_000),
+            );
+        }
+        n.others(20);
+    }
+    let now = T0 + 599_000;
+    assert_eq!(ignored, 0, "honest refreshes were ignored");
+    assert_eq!(
+        n.online(now + 1).iter().filter(|u| u.machine == 1).count(),
+        40
+    );
+    assert!(
+        n.dir.clock_ms() <= now + 5_000,
+        "clock {} s ahead",
+        (n.dir.clock_ms() - now) / 1_000
+    );
+}
+
+#[test]
+fn a_client_whose_clock_was_set_back_can_register_again_once_its_record_lapsed() {
+    // Second review (DL-085): run 7 ran an hour fast; the clock was fixed and
+    // the client restarted. Its new run must not be locked out for an hour.
+    let mut n = Node::new();
+    for u in 0..5 {
+        n.apply(user(1, 100 + u), 3, 1, T0, op(1, true));
+    }
+    let u = user(1, 5);
+    n.apply(u, 7, 1, T0 + 3_600_000, op(1, true));
+    let back = T0 + 120_000;
+    for k in 0..5 {
+        n.apply(user(1, 100 + k), 3, 2, back, op(1, false));
+    }
+    assert_ne!(
+        n.apply(u, 9, 1, back, op(1, true)),
+        Outcome::IgnoredOtherRun
+    );
+    assert!(n.online(back + 1).contains(&u));
 }

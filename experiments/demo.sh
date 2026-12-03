@@ -248,9 +248,19 @@ same changes in the same order. Below: who is in a zone, who offers a
 capability, asked of every node; then a hash of each node's whole directory."
   if [ $ATTACH = 1 ]; then
     say "the users come from the client machines: restart each client role with
-   python3 experiments/lab_run.py demo --role clientN --config $CONFIG --presence"
+   python3 experiments/lab_run.py demo --role clientN --config $CONFIG --presence
+   (and, if step 5 ran, the cloud roles without --auto-inject, so no node is
+   silenced while every node is asked)"
     pause
   else
+    if [ $AUTO = 1 ]; then
+      # Step 5 left automatic injection on: a node silenced mid-question
+      # would not answer. Restart without it.
+      h stop >/dev/null
+      SETUP=(setup); [ -n "$TOP_K" ] && SETUP+=(--top-k "$TOP_K")
+      h "${SETUP[@]}" || { cleanup; exit 1; }
+      h load --rate "$RATE"
+    fi
     h load --rate 20 --processes 2 --users 500 --tag presence --presence
     say "1,000 users per client machine are registering (spread over 10 s)"
     sleep 12

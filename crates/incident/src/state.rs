@@ -184,7 +184,9 @@ impl State {
     /// and nothing after it is.
     pub fn changes_since(&self, q: &ChangesSince, now: u64) -> Changes {
         let limit = q.limit.clamp(1, MAX_CHANGE_ITEMS) as usize;
-        let zones: BTreeSet<ZoneId> = q.zones.iter().copied().take(MAX_CHANGE_ZONES).collect();
+        // `query` refuses more zones; a direct caller gets the first ones.
+        let zones: BTreeSet<ZoneId> = q.zones.iter().copied().collect();
+        let zones: BTreeSet<ZoneId> = zones.into_iter().take(MAX_CHANGE_ZONES).collect();
         let from = Seq(q.after.0.saturating_add(1));
         let mut cursors: Vec<_> = zones
             .iter()
@@ -370,9 +372,13 @@ impl StateMachine for State {
             // An assignment whose incident is unknown (already pruned) has no
             // zone and cannot be asked for.
             for (i, r) in assigned {
-                if let Some(inc) = self.incidents.get(&i) {
-                    self.changes
-                        .record(Item::Assignment(i, r), inc.zone, entry.seq);
+                match self.incidents.get(&i) {
+                    Some(inc) => self
+                        .changes
+                        .record(Item::Assignment(i, r), inc.zone, entry.seq),
+                    // No longer askable: drop any older place in the index
+                    // rather than keep a stale one.
+                    None => self.changes.forget(Item::Assignment(i, r)),
                 }
             }
             if stamp > 0 {
@@ -431,7 +437,16 @@ impl StateMachine for State {
                     .map(|(r, _)| release_expired(r.clone(), now)),
             ),
             proto::Op::Query(Query::ChangesSince(q)) => {
-                OpResult::Changes(self.changes_since(q, now))
+                let distinct: BTreeSet<ZoneId> = q.zones.iter().copied().collect();
+                if distinct.len() > MAX_CHANGE_ZONES {
+                    // Truncating would let the client believe it is current
+                    // for zones it never got.
+                    OpResult::Refused(format!(
+                        "at most {MAX_CHANGE_ZONES} zones per catch-up read"
+                    ))
+                } else {
+                    OpResult::Changes(self.changes_since(q, now))
+                }
             }
             _ => OpResult::Refused("not a query".into()),
         }

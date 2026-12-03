@@ -47,6 +47,25 @@ def events(path: Path):
                     continue
 
 
+def clock_offsets(run: Path) -> dict[str, float]:
+    """Each machine's mean logged clock offset in ns, as `analyze.py` applies
+    it: a timestamp minus its machine's offset is on the common clock.
+    Machines without a usable offset are not corrected (0)."""
+    sums: dict[str, list[float]] = defaultdict(list)
+    for f in sorted(run.glob("*.jsonl")):
+        with open(f) as fh:
+            for line in fh:
+                if '"clock_offset"' not in line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if e.get("kind") == "clock_offset" and e.get("offset_ns") is not None:
+                    sums[str(e.get("machine"))].append(float(e["offset_ns"]))
+    return {m: sum(v) / len(v) for m, v in sums.items()}
+
+
 def pct(v, q):
     return float(np.percentile(v, q)) if len(v) else math.nan
 
@@ -56,6 +75,12 @@ def analyse_run(run: Path) -> dict | None:
     if not meta_path.exists():
         return None
     meta = json.loads(meta_path.read_text())
+    offs = clock_offsets(run)
+
+    def ts(e) -> int:
+        """The event's time on the common clock (machines' offsets removed),
+        so times from different machines can be compared on the real lab."""
+        return int(e["ts_ns"] - round(offs.get(str(e.get("machine")), 0.0)))
 
     # Clients: latency by operation in the measured window, the window's
     # span, and discovery queries answered by a node.
@@ -68,13 +93,13 @@ def analyse_run(run: Path) -> dict | None:
         for e in events(f):
             k = e.get("kind")
             if k == "client_send" and e.get("phase") == "measure":
-                t = e["ts_ns"]
+                t = ts(e)
                 window[0] = min(window[0], t)
                 window[1] = max(window[1], t)
             elif k == "client_reply" and e.get("phase") == "measure" and e.get("outcome") == "ok":
                 lat[e.get("op", "?")].append(e["latency_us"] / 1000.0)
             elif k == "discovery_query":
-                disc.append((e["ts_ns"], bool(e.get("cached")), e["latency_us"] / 1000.0))
+                disc.append((ts(e), bool(e.get("cached")), e["latency_us"] / 1000.0))
     # Filtered once the measured window is known.
     in_window = [d for d in disc if window[0] <= d[0] <= window[1]]
     disc_us = [ms for _, cached, ms in in_window if not cached]
@@ -92,13 +117,13 @@ def analyse_run(run: Path) -> dict | None:
             node = e.get("node", node)
             k = e.get("kind")
             if k == "presence_register":
-                mine[(e["seq"], e["user"])] = (e["ts_ns"], e.get("op"), e.get("outcome"))
+                mine[(e["seq"], e["user"])] = (ts(e), e.get("op"), e.get("outcome"))
             elif k == "inject_start":
-                silences.append([e["ts_ns"], None])
+                silences.append([ts(e), None])
             elif k == "inject_end" and silences and silences[-1][1] is None:
-                silences[-1][1] = e["ts_ns"]
+                silences[-1][1] = ts(e)
             elif k == "resource_sample" and e.get("scope", "node") == "node" and "rss_bytes" in e:
-                rss[e.get("node", 0)].append((e["ts_ns"], e["rss_bytes"]))
+                rss[e.get("node", 0)].append((ts(e), e["rss_bytes"]))
         if node is not None:
             applied[node] = mine
 
@@ -113,9 +138,11 @@ def analyse_run(run: Path) -> dict | None:
         for key in common
         if window[0] <= min(applied[n][key][0] for n in nodes) <= window[1]
     ]
-    committed_in_window = sum(
-        1 for key in common if window[0] <= min(applied[n][key][0] for n in nodes) <= window[1]
-    )
+    in_window = [key for key in common if window[0] <= min(applied[n][key][0] for n in nodes) <= window[1]]
+    # Writes that changed the directory; ignored ones (stale retries, other
+    # runs, pruned) are counted apart (DL-085).
+    ignored_in_window = sum(1 for key in in_window if str(applied[nodes[0]][key][2]).startswith("ignored"))
+    committed_in_window = len(in_window) - ignored_in_window
     during_silence = 0
     for start, end in silences:
         if end is None:
@@ -154,6 +181,7 @@ def analyse_run(run: Path) -> dict | None:
         "presence_p50_ms": pct(p_lat, 50),
         "presence_p99_ms": pct(p_lat, 99),
         "presence_writes_per_s": committed_in_window / span_s if span_s == span_s and span_s > 0 else math.nan,
+        "presence_ignored": ignored_in_window,
         "converge_p50_ms": pct(spread_ms, 50),
         "converge_p99_ms": pct(spread_ms, 99),
         "converge_max_ms": max(spread_ms) if spread_ms else math.nan,
@@ -214,6 +242,7 @@ def summarise(rows: list[dict]) -> list[dict]:
         s["report_n"] = sum(r["report_n"] for r in rs)
         s["presence_n"] = sum(r["presence_n"] for r in rs)
         s["during_silence"] = sum(r["committed_during_silence"] for r in rs)
+        s["ignored"] = sum(r["presence_ignored"] for r in rs)
         s["converge_max_ms"] = max((r["converge_max_ms"] for r in rs if r["converge_max_ms"] == r["converge_max_ms"]), default=math.nan)
         out.append(s)
     return out
@@ -250,13 +279,13 @@ def write_outputs(rows: list[dict], summary: list[dict], out: Path) -> None:
         )
     lines += [
         "",
-        "| series | users | incident replies | presence replies | entries on all three nodes | missing on a node | outcome mismatches | max convergence (ms) | committed during silences |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| series | users | incident replies | presence replies | entries on all three nodes | missing on a node | outcome mismatches | ignored writes | max convergence (ms) | committed during silences |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for s in summary:
         lines.append(
             f"| {s['series']} | {s['x']} | {s['report_n']} | {s['presence_n']} | {s['entries']} | "
-            f"{s['missing']} | {s['mismatches']} | {s['converge_max_ms']:.0f} | {s['during_silence']} |"
+            f"{s['missing']} | {s['mismatches']} | {s['ignored']} | {s['converge_max_ms']:.0f} | {s['during_silence']} |"
         )
     (out / "presence.md").write_text("\n".join(lines) + "\n")
 

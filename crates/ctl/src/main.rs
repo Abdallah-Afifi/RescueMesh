@@ -353,12 +353,17 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Cmd::Find { zone, capability } => {
-            let line = match (zone, capability.as_deref()) {
-                (None, None) => "find online".to_owned(),
-                (Some(z), None) => format!("find zone {z}"),
-                (None, Some(k)) => format!("find cap {k}"),
-                (Some(z), Some(k)) => format!("find zone {z} cap {k}"),
+            let filter = match (zone, capability.as_deref()) {
+                (None, None) => "online".to_owned(),
+                (Some(z), None) => format!("zone {z}"),
+                (None, Some(k)) => format!("cap {k}"),
+                (Some(z), Some(k)) => format!("zone {z} cap {k}"),
             };
+            // Every node judges expiry at the same moment: this one.
+            let at_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let line = format!("find {filter} at {at_ms}");
             let mut answers = Vec::new();
             for id in NodeId::ALL {
                 match ask(&cfg, id, &line) {
@@ -366,15 +371,9 @@ fn main() -> ExitCode {
                         println!("{a}");
                         answers.push(find_answer(&a));
                     }
-                    Ok(a) => {
-                        eprintln!("{id}: {a}");
-                        return ExitCode::FAILURE;
-                    }
-                    Err(e) => println!(
-                        "{{\"node\":{},\"error\":\"{}\"}}",
-                        id.0,
-                        e.replace('"', "'")
-                    ),
+                    // Report it and ask the others anyway.
+                    Ok(a) => println!("{}", serde_json::json!({"node": id.0, "error": a})),
+                    Err(e) => println!("{}", serde_json::json!({"node": id.0, "error": e})),
                 }
             }
             let answers: Vec<_> = answers.into_iter().flatten().collect();

@@ -76,6 +76,21 @@ def test_a_differing_outcome_and_writes_during_a_silence_are_counted():
         assert r["committed_during_silence"] == 3
 
 
+def test_clock_offsets_are_removed_before_comparing_machines():
+    with tempfile.TemporaryDirectory() as d:
+        run = make_run(Path(d), "presence-u10-s1")
+        # cloud3's clock runs 2 ms ahead, which is exactly its apply lag.
+        path = run / "cloud3-node.jsonl"
+        evs = [json.loads(x) for x in path.read_text().splitlines()]
+        for e in evs:
+            e["machine"] = "cloud3"
+        evs.insert(0, {"kind": "clock_offset", "machine": "cloud3", "ts_ns": 1, "offset_ns": 2_000_000})
+        write(path, evs)
+        r = presence.analyse_run(run)
+        # Node 2 still applies 1 ms after node 1; node 3 now at the same time.
+        assert abs(r["converge_max_ms"] - 1.0) < 1e-9
+
+
 def test_the_command_writes_its_tables():
     with tempfile.TemporaryDirectory() as d:
         raw = Path(d) / "raw"

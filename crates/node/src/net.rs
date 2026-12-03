@@ -128,6 +128,9 @@ pub enum OpCmd {
     /// demo's peer-discovery step (`rm-ctl find`, DL-083).
     Find {
         filter: proto::PresenceFilter,
+        /// The moment to judge expiry at (client time); this machine's
+        /// wall clock if absent.
+        at_ms: Option<u64>,
         reply: Sender<String>,
     },
     Silence {
@@ -658,13 +661,27 @@ impl Net {
         let cmd = match words.as_slice() {
             ["status"] => OpCmd::Status(tx),
             ["directory"] => OpCmd::Directory(tx),
-            ["find", rest @ ..] => match parse_filter(rest) {
-                Some(filter) => OpCmd::Find { filter, reply: tx },
-                None => {
-                    return "error: find online | zone <z> | cap <kind> | zone <z> cap <kind>"
-                        .into();
+            ["find", rest @ ..] => {
+                // An optional `at <ms>` at the end.
+                let (rest, at_ms) = match rest {
+                    [head @ .., "at", ms] => match ms.parse::<u64>() {
+                        Ok(ms) => (head, Some(ms)),
+                        Err(_) => return format!("error: bad time {ms:?}"),
+                    },
+                    _ => (rest, None),
+                };
+                match parse_filter(rest) {
+                    Some(filter) => OpCmd::Find {
+                        filter,
+                        at_ms,
+                        reply: tx,
+                    },
+                    None => {
+                        return "error: find online | zone <z> | cap <kind> | zone <z> cap <kind> [at <ms>]"
+                            .into();
+                    }
                 }
-            },
+            }
             ["silence", target, ms] => {
                 let Some(target) = parse_target(target) else {
                     return format!("error: unknown target {target:?}");

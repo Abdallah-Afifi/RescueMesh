@@ -248,6 +248,41 @@ async fn users_register_through_the_log_and_every_node_holds_the_same_directory(
         assert_eq!(v["users"].as_array().unwrap().len(), 10);
     }
     assert!(operator(&cfg, NodeId(1), "find zone x").starts_with("error"));
+    // Whatever a client puts in its endpoint cannot break the operator's
+    // one-line JSON (second review, DL-085).
+    let odd = Presence::new(
+        Arc::new(mw.client(ClientId {
+            machine: 1,
+            process: 0,
+            user: 999,
+        })),
+        PresenceInfo {
+            endpoint: Endpoint {
+                addr: "x\"y\\z\nw:1".into(),
+            },
+            ..info(7, vec![ResourceKind::Generator])
+        },
+        &cfg.presence,
+        None,
+    );
+    odd.register().await.unwrap();
+    tokio::task::block_in_place(|| digests_at_rest(&cfg));
+    let now = client::now_ms();
+    for n in NodeId::ALL {
+        let a = operator(&cfg, n, &format!("find zone 7 cap generator at {now}"));
+        let v: serde_json::Value = serde_json::from_str(&a).unwrap_or_else(|_| panic!("{a}"));
+        assert_eq!(v["users"][0]["endpoint"], "x\"y\\z\nw:1", "{a}");
+    }
+    // Judged at a time after every lease ran out: nobody.
+    let late = operator(
+        &cfg,
+        NodeId(1),
+        &format!("find online at {}", now + 3_600_000),
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&late).unwrap()["matched"],
+        0
+    );
     mw.shutdown();
 }
 
@@ -264,16 +299,20 @@ async fn a_node_silenced_during_presence_churn_rejoins_with_the_same_directory()
     register_all(&ps).await;
 
     // Churn: every user keeps moving between zones, as fast as the cloud
-    // commits, for long enough to pass a digest checkpoint (1,024 entries).
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // commits, so checkpoints (every 1,024 entries) keep being recorded.
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    let stop = Arc::new(AtomicBool::new(false));
+    let moved = Arc::new(AtomicU64::new(0));
     let mut churn = Vec::new();
     for (i, p) in ps.iter().enumerate() {
-        let (p, stop) = (p.clone(), stop.clone());
+        let (p, stop, moved) = (p.clone(), stop.clone(), moved.clone());
         churn.push(tokio::spawn(async move {
             let mut z = (i % 10) as u16;
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            while !stop.load(Ordering::Relaxed) {
                 z = (z + 1) % 10;
-                let _ = p.move_to(ZoneId(z)).await;
+                if p.move_to(ZoneId(z)).await.is_ok() {
+                    moved.fetch_add(1, Ordering::Relaxed);
+                }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }));
@@ -283,27 +322,55 @@ async fn a_node_silenced_during_presence_churn_rejoins_with_the_same_directory()
     // Silence node 2 for 3 s, as `rm-ctl silence 2 3000` does.
     let answer = operator(&cfg, NodeId(1), "silence 2 3000");
     assert!(answer.starts_with("ok"), "{answer}");
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    tokio::task::block_in_place(|| {
+        wait_until("node 2 silenced", Duration::from_secs(2), || {
+            field(&nodes[1].status(), "silenced") == "true"
+        })
+    });
+    // Service continues while it is silent: moves keep being committed.
+    let before = moved.load(Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let during = moved.load(Ordering::Relaxed) - before;
+    assert!(
+        during > 100,
+        "only {during} moves committed while node 2 was silent"
+    );
     tokio::task::block_in_place(|| {
         wait_until("node 2 back and ACTIVE", Duration::from_secs(15), || {
             settled(&nodes) && field(&nodes[1].status(), "silenced") == "false"
         })
     });
+    let woke_at: u64 = field(&nodes[1].status(), "applied").parse().unwrap();
+
     // Still under churn: the nodes are rarely at one position at once, so
-    // compare at the latest checkpoint all three recorded, as rm-ctl does.
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let live: Vec<Digest> = NodeId::ALL.iter().map(|&n| digest(&cfg, n)).collect();
-    let common = live[0]
-        .checkpoints
-        .iter()
-        .rev()
-        .find(|c| live.iter().all(|d| d.checkpoints.contains(c)));
-    let latest = live[0].checkpoints.last().cloned();
-    assert!(latest.is_some(), "no checkpoint after the churn: {live:?}");
-    assert!(
-        common.is_some(),
-        "no checkpoint with the same hash on all three nodes: {live:?}"
-    );
+    // compare them, as rm-ctl does, at the latest checkpoint all three
+    // recorded, and require it to be one taken after node 2 rejoined.
+    let mut live: Vec<Digest> = Vec::new();
+    let mut common = None;
+    tokio::task::block_in_place(|| {
+        wait_until(
+            "a common checkpoint after the rejoin",
+            Duration::from_secs(15),
+            || {
+                live = NodeId::ALL.iter().map(|&n| digest(&cfg, n)).collect();
+                common = live[0]
+                    .checkpoints
+                    .iter()
+                    .rev()
+                    .find(|c| c.0 > woke_at && live.iter().all(|d| d.checkpoints.contains(c)))
+                    .cloned();
+                common.is_some()
+            },
+        )
+    });
+    // And every checkpoint the three share agrees, before the silence too.
+    for c in &live[0].checkpoints {
+        for d in &live[1..] {
+            if let Some(other) = d.checkpoints.iter().find(|o| o.0 == c.0) {
+                assert_eq!(other.1, c.1, "checkpoint {} differs: {live:?}", c.0);
+            }
+        }
+    }
 
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     for t in churn {

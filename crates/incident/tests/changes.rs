@@ -346,6 +346,8 @@ fn matches_a_model_through_random_writes_and_pruning() {
                     log.put(vec![Write::PutAssignment(assignment(i, r, clock))]);
                     if known {
                         model.insert(format!("a{i}-{r}"), (z, seq));
+                    } else {
+                        model.remove(&format!("a{i}-{r}"));
                     }
                 } else {
                     log.noop();
@@ -400,4 +402,29 @@ fn matches_a_model_through_random_writes_and_pruning() {
         }
     }
     assert!(pruned > 100, "pruning must have run: {pruned} items pruned");
+}
+
+#[test]
+fn more_zones_than_allowed_are_refused_not_cut() {
+    let log = Log::new();
+    let req = Request {
+        id: id(50, 1),
+        sent_at_ms: T0,
+        op: Op::Query(Query::ChangesSince(ChangesSince {
+            zones: (0..65).map(ZoneId).collect(),
+            after: Seq(0),
+            limit: 10,
+        })),
+    };
+    assert!(matches!(log.state.query(&req), OpResult::Refused(_)));
+    // Duplicates do not count.
+    let req = Request {
+        op: Op::Query(Query::ChangesSince(ChangesSince {
+            zones: (0..200).map(|z| ZoneId(z % 64)).collect(),
+            after: Seq(0),
+            limit: 10,
+        })),
+        ..req
+    };
+    assert!(matches!(log.state.query(&req), OpResult::Changes(_)));
 }
