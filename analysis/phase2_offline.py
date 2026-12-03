@@ -56,20 +56,36 @@ def mean(v):
 
 
 def analyse_run(run: Path) -> dict | None:
+    """One run's episodes. Only episodes that began inside the measured
+    window count (the window: first to last client send of phase `measure`),
+    each paired, per process, with the `reconciled` that ended it. `stranded`
+    is a check that must be 0: writes queued in those episodes that were
+    neither replayed nor dropped (obsolete or unsendable)."""
     meta_path = run / "meta.json"
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-    rec, queued, reads, cached = [], 0, 0, 0
-    conflicts: dict[str, int] = defaultdict(int)
-    starts = 0
-    for f in sorted(run.glob("client*-*.jsonl")):
-        if f.name.endswith("frontend.jsonl"):
-            continue
+    window = [math.inf, -math.inf]
+    per_file = []
+    for f in sorted(run.glob("client*-[0-9]*.jsonl")):
+        evs = []
         for e in events(f):
             k = e.get("kind")
-            if k == "reconciled":
-                rec.append(e)
-            elif k == "offline_start":
-                starts += 1
+            if k == "client_send" and e.get("phase") == "measure":
+                window[0] = min(window[0], e["ts_ns"])
+                window[1] = max(window[1], e["ts_ns"])
+            elif k in ("offline_start", "offline_queued", "offline_read", "conflict", "reconciled"):
+                evs.append(e)
+        per_file.append(evs)
+    rec, queued, reads, cached, starts = [], 0, 0, 0, 0
+    conflicts: dict[str, int] = defaultdict(int)
+    for evs in per_file:
+        inside = False
+        for e in evs:
+            k = e.get("kind")
+            if k == "offline_start":
+                inside = window[0] <= e["ts_ns"] <= window[1]
+                starts += inside
+            elif not inside:
+                continue
             elif k == "offline_queued" and "error" not in e:
                 queued += 1
             elif k == "offline_read":
@@ -77,14 +93,19 @@ def analyse_run(run: Path) -> dict | None:
                 cached += bool(e.get("cached"))
             elif k == "conflict":
                 conflicts[str(e.get("conflict_type", "?"))] += 1
-    if not starts and not rec:
+            elif k == "reconciled":
+                rec.append(e)
+                inside = False
+    if not starts:
         return None
     delay = [e.get("delay_ms", 0) for e in rec]
+    done = sum(e.get("replayed", 0) + e.get("obsolete_dropped", 0) + e.get("unsendable", 0) for e in rec)
     return {
         "run": run.name,
         "label": meta.get("label", run.name),
         "series": meta.get("series", "offline"),
         "x": meta.get("x"),
+        "x_name": meta.get("x_name", "x"),
         "seed": meta.get("seed"),
         "episodes": starts,
         "reconciled": len(rec),
@@ -97,7 +118,9 @@ def analyse_run(run: Path) -> dict | None:
         "fetched_per_episode": mean([e.get("fetched", 0) for e in rec]),
         "pages_per_episode": mean([e.get("pages", 0) for e in rec]),
         "obsolete_dropped": sum(e.get("obsolete_dropped", 0) for e in rec),
+        "unsendable": sum(e.get("unsendable", 0) for e in rec),
         "queued": queued,
+        "stranded": queued - done if len(rec) == starts else math.nan,
         "offline_reads": reads,
         "offline_reads_cached": cached,
         "concurrent_updates": conflicts.get("concurrent_update", 0),
@@ -124,8 +147,8 @@ COLUMNS = [
     ("fetched_per_episode", "fetched / episode"),
     ("pages_per_episode", "pages / episode"),
 ]
-TOTALS = ["episodes", "reconciled", "unreconciled", "queued", "obsolete_dropped",
-          "concurrent_updates", "refused_on_replay", "offline_reads", "offline_reads_cached"]
+TOTALS = ["episodes", "reconciled", "unreconciled", "queued", "stranded", "obsolete_dropped",
+          "unsendable", "concurrent_updates", "refused_on_replay", "offline_reads", "offline_reads_cached"]
 
 
 def summarise(rows):
@@ -134,7 +157,7 @@ def summarise(rows):
         groups[(str(r["series"]), r["x"], r["label"])].append(r)
     out = []
     for (series, x, label), rs in sorted(groups.items(), key=lambda g: (g[0][0], g[0][1] or 0)):
-        s = {"series": series, "x": x, "label": label, "seeds": len(rs)}
+        s = {"series": series, "x": x, "label": label, "seeds": len(rs), "x_name": rs[0]["x_name"]}
         for k, _ in COLUMNS:
             s[k] = ci95([r[k] for r in rs])
         for k in TOTALS:
@@ -179,22 +202,27 @@ def write_outputs(rows, summary, out: Path):
         import matplotlib.pyplot as plt
     except ImportError:
         return
-    fig, ax = plt.subplots(figsize=(6.4, 4))
     by_series = defaultdict(list)
     for s in summary:
         if s["x"] is not None:
             by_series[s["series"]].append(s)
-    for series, ss in sorted(by_series.items()):
+    if not by_series:
+        return
+    # One panel per series: the series vary different things (seconds
+    # offline, offered load), so they do not share an axis.
+    fig, axes = plt.subplots(1, len(by_series), figsize=(5.2 * len(by_series), 4), squeeze=False)
+    for ax, (series, ss) in zip(axes[0], sorted(by_series.items())):
         ss.sort(key=lambda s: s["x"])
         xs = [s["x"] for s in ss]
-        m = [s["delay_ms_p50"][0] for s in ss]
-        h = [0 if s["delay_ms_p50"][1] != s["delay_ms_p50"][1] else s["delay_ms_p50"][1] for s in ss]
-        ax.errorbar(xs, m, yerr=h, marker="o", capsize=3, label=series)
-    ax.set_xlabel("offline episode (s)")
-    ax.set_ylabel("reconciliation delay p50 (ms)")
-    ax.set_title("Reconciliation delay against time offline")
-    ax.grid(alpha=0.3)
-    ax.legend()
+        for key, name in (("delay_ms_p50", "p50"), ("delay_ms_p95", "p95")):
+            m = [s[key][0] for s in ss]
+            h = [0 if s[key][1] != s[key][1] else s[key][1] for s in ss]
+            ax.errorbar(xs, m, yerr=h, marker="o", capsize=3, label=name)
+        ax.set_xlabel(ss[0]["x_name"])
+        ax.set_ylabel("reconciliation delay (ms)")
+        ax.set_title(series)
+        ax.grid(alpha=0.3)
+        ax.legend()
     fig.tight_layout()
     fig.savefig(out / "offline-delay.png", dpi=150)
     plt.close(fig)
@@ -205,7 +233,7 @@ def main(argv=None) -> int:
     ap.add_argument("raw", type=Path, help="folder of run folders (or one run folder)")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args(argv)
-    runs = [a.raw] if any(a.raw.glob("client*-*.jsonl")) else sorted(p for p in a.raw.iterdir() if p.is_dir())
+    runs = [a.raw] if any(a.raw.glob("client*-[0-9]*.jsonl")) else sorted(p for p in a.raw.iterdir() if p.is_dir())
     rows = [r for r in (analyse_run(p) for p in runs) if r]
     if not rows:
         print(f"no offline episodes under {a.raw}", file=sys.stderr)

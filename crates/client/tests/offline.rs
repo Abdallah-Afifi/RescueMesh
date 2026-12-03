@@ -204,3 +204,75 @@ async fn an_entry_whose_ttl_ran_out_is_dropped_and_its_number_completed() {
     assert_eq!((st.obsolete_dropped, st.replayed), (1, 1));
     assert_eq!(user.acked_up_to(), 2);
 }
+
+#[tokio::test]
+async fn going_offline_during_the_replay_is_respected_and_nothing_is_lost() {
+    // Review (DL-087): the drain used to put the link up regardless.
+    let (_stub, mw, m) = setup(150).await;
+    let user = mw.client(uid(1));
+    let reader = Arc::new(mw.client(uid(u32::MAX)));
+    mw.go_offline();
+    for _ in 0..3 {
+        let _ = user.submit(report(60_000)).await;
+    }
+    let (mw2, r2) = (mw.clone(), reader.clone());
+    let attempt = tokio::spawn(async move { mw2.reconnect(&r2).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    mw.go_offline();
+    assert!(attempt.await.unwrap().is_err(), "the attempt stops");
+    assert_eq!(m.link(), Link::Offline, "and the link stays down");
+    assert_eq!(
+        m.queued(),
+        3,
+        "the replay in flight was abandoned, not lost"
+    );
+    let st = mw.reconnect(&reader).await.unwrap();
+    assert_eq!(st.replayed, 3);
+    assert_eq!(m.link(), Link::Online);
+    assert_eq!(user.acked_up_to(), 3);
+}
+
+#[tokio::test]
+async fn two_reconnects_at_once_do_not_replay_or_drop_twice() {
+    let (_stub, mw, m) = setup(50).await;
+    let user = mw.client(uid(1));
+    let reader = Arc::new(mw.client(uid(u32::MAX)));
+    mw.go_offline();
+    for _ in 0..4 {
+        let _ = user.submit(report(60_000)).await;
+    }
+    let (a, b) = (mw.clone(), mw.clone());
+    let (ra, rb) = (reader.clone(), reader.clone());
+    let (x, y) = tokio::join!(a.reconnect(&ra), b.reconnect(&rb));
+    let (x, y) = (x.unwrap(), y.unwrap());
+    // One of them did the work; the other found the link already moving.
+    assert_eq!(x.replayed + y.replayed, 4);
+    assert!(x.replayed == 0 || y.replayed == 0);
+    assert_eq!((m.queued(), m.link()), (0, Link::Online));
+    assert_eq!(user.acked_up_to(), 4);
+}
+
+#[tokio::test]
+async fn an_entry_that_cannot_be_encoded_is_dropped_not_kept_forever() {
+    let (_stub, mw, m) = setup(2).await;
+    let user = mw.client(uid(1));
+    let reader = mw.client(uid(u32::MAX));
+    mw.go_offline();
+    // Larger than any frame (16 MiB): queued fine, never sendable.
+    let huge = Op::ReportIncident {
+        category: Category::PowerOutage,
+        zone: ZoneId(2),
+        severity: Severity(2),
+        ttl_ms: 60_000,
+        attachment: Some("x".repeat(17 << 20)),
+    };
+    assert!(matches!(
+        user.submit(huge).await,
+        Err(SubmitError::QueuedOffline { .. })
+    ));
+    let _ = user.submit(report(60_000)).await;
+    let st = mw.reconnect(&reader).await.unwrap();
+    assert_eq!((st.unsendable, st.replayed), (1, 1));
+    assert_eq!(m.link(), Link::Online);
+    assert_eq!(user.acked_up_to(), 2);
+}

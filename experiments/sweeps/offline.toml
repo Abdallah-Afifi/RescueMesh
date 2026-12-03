@@ -11,10 +11,10 @@
 # its writes join the outbox, its reads use its cache, and on reconnecting it
 # catches up, replays and catches up again. Two series:
 #   - offline duration: 5, 10, 20 s at 400 ops/s;
-#   - update rate: 200 and 800 ops/s at 10 s offline (with d10 at 400).
+#   - update rate: 200, 400 and 800 ops/s at 10 s offline.
 # The delay grows with what the others wrote meanwhile and with the outbox.
 #
-# 5 configurations x 5 seeds = 25 runs of about 115 s: ABOUT 50 MIN.
+# 6 configurations x 5 seeds = 30 runs of about 115 s: ABOUT 60 MIN.
 name = "offline"
 base_config = "config/cluster.toml"
 seeds = [1, 2, 3, 4, 5]
@@ -63,6 +63,13 @@ series = "update rate, 10 s offline"
 x = 200
 x_name = "offered load (ops/s)"
 loadgen = { offline_secs = 10, rate = 200 }
+
+[[run]]
+label = "r400-d10"
+series = "update rate, 10 s offline"
+x = 400
+x_name = "offered load (ops/s)"
+loadgen = { offline_secs = 10 }
 
 [[run]]
 label = "r800-d10"

@@ -13,9 +13,14 @@ def make_run(root: Path, name: str, x: int, delays) -> Path:
     run = root / name
     run.mkdir()
     (run / "meta.json").write_text(json.dumps({"label": f"d{x}", "series": "offline", "x": x, "seed": 1}))
-    evs = []
+    evs = [{"kind": "client_send", "ts_ns": 1, "phase": "measure"},
+           {"kind": "client_send", "ts_ns": 10_000, "phase": "measure"}]
+    # An episode in the warm-up, before the window: not counted.
+    evs += [{"kind": "offline_start", "ts_ns": 0, "queued": 0},
+            {"kind": "offline_queued", "ts_ns": 0, "op": "x", "queued": 1},
+            {"kind": "reconciled", "ts_ns": 0, "delay_ms": 99999, "replayed": 1}]
     for i, d in enumerate(delays):
-        evs.append({"kind": "offline_start", "queued": 0})
+        evs.append({"kind": "offline_start", "ts_ns": 100 + i, "queued": 0})
         evs += [{"kind": "offline_queued", "op": "report_incident", "queued": k + 1} for k in range(3)]
         evs.append({"kind": "offline_read", "op": "query", "cached": i % 2 == 0})
         evs.append({"kind": "offline_end", "offline_ms": x * 1000, "queued": 3})
@@ -36,6 +41,7 @@ def test_a_run_gives_delay_replay_and_conflicts():
         assert r["delay_ms_p50"] == 200 and r["delay_ms_max"] == 300
         assert r["replayed_per_episode"] == 3 and r["fetched_per_episode"] == 40
         assert (r["queued"], r["offline_reads"], r["offline_reads_cached"]) == (9, 3, 2)
+        assert r["stranded"] == 0, "every queued write was replayed"
         assert (r["concurrent_updates"], r["refused_on_replay"]) == (3, 0)
 
 

@@ -597,8 +597,8 @@ async fn an_offline_client_reads_its_cache_replays_its_writes_and_reports_the_co
     assert!(r.holds.iter().any(|h| h.incident == plan.req), "{r:?}");
     let held: u32 = r.holds.iter().map(|h| h.units).sum();
     assert_eq!((r.capacity, r.available), (held.max(1), held.max(1) - held));
-    // A's offline report was committed under its original id and is now
-    // in A's cache.
+    // A's offline report was committed under its original id (asked of the
+    // cloud, now that A is online).
     let cached = a
         .submit(Op::Query(proto::Query::Incident(queued_report)))
         .await

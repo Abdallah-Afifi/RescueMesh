@@ -234,12 +234,32 @@ impl Cache {
                     .map(|(i, _)| i.clone())
                     .collect(),
             )),
-            Query::Resource(id) => self
-                .resources
-                .get(id)
-                .map(|(r, _)| OpResult::Resource(Some(r.clone()))),
+            Query::Resource(id) => self.resources.get(id).map(|(r, _)| {
+                // Holds that expired since are free again, as the cloud
+                // answers (`incident::planner::release_expired`).
+                let mut r = r.clone();
+                let freed: u32 = r
+                    .holds
+                    .iter()
+                    .filter(|h| h.expires_at_ms <= now)
+                    .map(|h| h.units)
+                    .sum();
+                r.holds.retain(|h| h.expires_at_ms > now);
+                r.available = r.available.saturating_add(freed);
+                OpResult::Resource(Some(r))
+            }),
             _ => None,
         }
+    }
+
+    /// Forgets what expired more than a minute before `now`, as the cloud
+    /// prunes it, so the cache does not grow for the whole run.
+    pub fn prune(&mut self, now: u64) {
+        let cut = now.saturating_sub(60_000);
+        self.incidents
+            .retain(|_, (i, _)| i.reported_at_ms.saturating_add(i.ttl_ms) > cut);
+        self.resources.retain(|_, (r, _)| r.expires_at_ms > cut);
+        self.assignments.retain(|_, (a, _)| a.expires_at_ms > cut);
     }
 
     pub fn len(&self) -> usize {
@@ -258,14 +278,14 @@ impl Cache {
 pub struct ReconcileStats {
     /// How long the link was down, ms.
     pub offline_ms: u64,
-    /// From the start of reconnecting to online again, ms: the
-    /// reconciliation delay.
+    /// From the start of reconnecting until the final catch-up is done,
+    /// ms: the reconciliation delay. Covers every attempt of the episode.
     pub delay_ms: u64,
     pub replayed: usize,
-    /// Replays the cloud had already committed (it answered from its
-    /// request table): writes sent just before the link went down.
-    pub already_committed: usize,
     pub obsolete_dropped: usize,
+    /// Entries that could not be encoded (too large for a frame): dropped,
+    /// so one bad entry cannot keep the process offline.
+    pub unsendable: usize,
     /// Committed items fetched by the catch-up reads.
     pub fetched: usize,
     pub pages: usize,
@@ -289,6 +309,12 @@ pub struct OfflineManager {
     origin: String,
     log: Option<Arc<EventLog>>,
     went_offline: Mutex<Option<Instant>>,
+    /// The episode's totals so far, across reconnect attempts that failed,
+    /// and when the first attempt began.
+    pub(crate) episode: Mutex<(ReconcileStats, Option<Instant>)>,
+    /// Requests already reported as conflicts this episode, so a retried
+    /// reconnect does not report them twice.
+    pub(crate) reported: Mutex<BTreeSet<proto::ReqId>>,
 }
 
 impl OfflineManager {
@@ -311,6 +337,8 @@ impl OfflineManager {
             origin: origin.into(),
             log,
             went_offline: Mutex::new(None),
+            episode: Mutex::new((ReconcileStats::default(), None)),
+            reported: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -322,9 +350,27 @@ impl OfflineManager {
         self.tx.subscribe()
     }
 
-    pub(crate) fn set_link(&self, l: Link) {
-        self.link.store(l as u8, Ordering::Release);
-        self.tx.send_replace(l);
+    /// Moves the link to `to` if it is in one of `from`; false otherwise.
+    /// Every transition goes through here, so two callers cannot both
+    /// believe they made the same move (an operator's `go_offline` landing
+    /// during a reconnect, or two reconnects at once).
+    pub(crate) fn transition(&self, from: &[Link], to: Link) -> bool {
+        let mut cur = self.link.load(Ordering::Acquire);
+        loop {
+            if !from.contains(&Link::from_u8(cur)) {
+                return false;
+            }
+            match self
+                .link
+                .compare_exchange(cur, to as u8, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => {
+                    self.tx.send_replace(to);
+                    return true;
+                }
+                Err(now) => cur = now,
+            }
+        }
     }
 
     pub fn zones(&self) -> &BTreeSet<ZoneId> {
@@ -343,15 +389,16 @@ impl OfflineManager {
         lock(&self.cache).upto
     }
 
-    /// The link goes down: from now on nothing reaches the cloud.
+    /// The link goes down: from now on nothing reaches the cloud. During a
+    /// reconnect, the episode simply continues (no new `offline_start`).
     pub fn go_offline(&self) {
-        if self.link() == Link::Offline {
-            return;
+        if self.transition(&[Link::Online], Link::Offline) {
+            *lock(&self.went_offline) = Some(Instant::now());
+            let queued = self.queued() as u64;
+            self.log_event(EventKind::OfflineStart, |e| e.field("queued", queued));
+        } else {
+            self.transition(&[Link::Reconnecting], Link::Offline);
         }
-        *lock(&self.went_offline) = Some(Instant::now());
-        self.set_link(Link::Offline);
-        let queued = self.queued() as u64;
-        self.log_event(EventKind::OfflineStart, |e| e.field("queued", queued));
     }
 
     /// How long the link has been down, ms (0 if it is up).
@@ -363,33 +410,41 @@ impl OfflineManager {
         *lock(&self.went_offline) = None;
     }
 
-    /// Adds a write to the outbox and to the outbox file.
-    pub(crate) fn enqueue(&self, q: Queued, op_name: &str) {
-        if let Some(path) = &self.path {
-            let line = serde_json::to_string(&q).unwrap_or_default();
-            let wrote = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .and_then(|mut f| writeln!(f, "{line}"));
-            if let Err(e) = wrote {
-                self.io_error(&e);
-            }
-        }
+    /// Adds a write to the outbox and to the outbox file, if the link is
+    /// still down; returns false, queuing nothing, if it is up again. The
+    /// check is made under the outbox lock, the lock under which reconnect
+    /// puts the link up, so a write is never left in the outbox of an
+    /// online process.
+    pub(crate) fn enqueue(&self, q: Queued, op_name: &str) -> bool {
         let req = q.req.id;
         let mut outbox = lock(&self.outbox);
-        if outbox.iter().any(|x| x.req.id == req) {
-            return;
+        if self.link() == Link::Online {
+            return false;
         }
-        outbox.push_back(q);
+        if !outbox.iter().any(|x| x.req.id == req) {
+            if let Some(path) = &self.path {
+                let line = serde_json::to_string(&q).unwrap_or_default();
+                let wrote = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut f| writeln!(f, "{line}"));
+                if let Err(e) = wrote {
+                    self.io_error(&e);
+                }
+            }
+            outbox.push_back(q);
+        }
         let n = outbox.len() as u64;
         drop(outbox);
         self.log_event(EventKind::OfflineQueued, |e| {
             e.req(&req).field("op", op_name).field("queued", n)
         });
+        true
     }
 
-    /// The outbox is drained: empty its file too.
+    /// The outbox is drained: empty its file too. Called under the outbox
+    /// lock.
     pub(crate) fn truncate_file(&self) {
         if let Some(path) = &self.path
             && let Err(e) = std::fs::write(path, b"")
@@ -495,6 +550,7 @@ mod tests {
         let path = dir.join("client1.0.outbox.jsonl");
         let _ = std::fs::remove_file(&path);
         let m = OfflineManager::new("client1.0", [ZoneId(1)], Some(path.clone()), None);
+        m.go_offline();
         let acks = Arc::new(Mutex::new(AckTracker::default()));
         let op = Op::UpdateResource {
             resource: req(
@@ -520,6 +576,25 @@ mod tests {
         m.truncate_file();
         assert!(std::fs::read_to_string(&path).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_is_queued_once_the_link_is_up_again() {
+        // Review (DL-087): the check is made under the outbox lock, the lock
+        // under which reconnect puts the link up.
+        let m = OfflineManager::new("client1.0", [], None, None);
+        let acks = Arc::new(Mutex::new(AckTracker::default()));
+        let op = Op::Query(Query::IncidentsInZone(ZoneId(0)));
+        assert!(!m.enqueue(Queued::new(req(1, op.clone()), Seq(0), acks.clone()), "x"));
+        m.go_offline();
+        assert!(m.enqueue(Queued::new(req(2, op), Seq(0), acks), "x"));
+        assert_eq!(m.queued(), 1);
+        // Transitions are compare-and-swap: one reconnect wins.
+        assert!(m.transition(&[Link::Offline], Link::Reconnecting));
+        assert!(!m.transition(&[Link::Offline], Link::Reconnecting));
+        // Going offline during a reconnect continues the same episode.
+        m.go_offline();
+        assert_eq!(m.link(), Link::Offline);
     }
 
     #[test]

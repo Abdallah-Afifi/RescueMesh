@@ -122,10 +122,11 @@ pub enum EventKind {
     OfflineStart,
     /// It came back and reconnecting began: `offline_ms`, `queued`.
     OfflineEnd,
-    /// Reconnection finished (DL-087): `offline_ms`, `delay_ms` (from the
-    /// start of reconnecting to online), `replayed`, `already_committed`,
-    /// `obsolete_dropped`, `fetched`, `pages`, `concurrent_updates`,
-    /// `refused_on_replay`, `upto`.
+    /// Reconnection finished (DL-087): `offline_ms` (until the first
+    /// reconnect attempt), `delay_ms` (from the first attempt until the
+    /// final catch-up is done), `replayed`, `obsolete_dropped`,
+    /// `unsendable`, `fetched`, `pages`, `concurrent_updates`,
+    /// `refused_on_replay`, `upto`. Totals over every attempt of the episode.
     Reconciled,
     /// A write made while the link was down joined the outbox: req, `op`,
     /// `queued` (outbox length).
@@ -134,7 +135,8 @@ pub enum EventKind {
     /// the local cache) or not.
     OfflineRead,
     /// A conflict found while reconciling: req, `conflict_type`
-    /// (`concurrent_update`, `refused_on_replay`), `resource`.
+    /// (`concurrent_update`, `refused_on_replay`, `unsendable`), `resource`
+    /// or `reason`. Reported once per request and episode.
     Conflict,
 }
 

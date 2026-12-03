@@ -14,13 +14,25 @@ The link of one client process to the cloud is in one of three states (`crates/c
 | Offline | queued in the outbox, under their own request id | answered from the local cache if it can, else refused | not sent again, replies ignored, writes join the outbox |
 | Reconnecting | queued behind the outbox, so order is kept | sent | as usual |
 
-Presence operations are not queued while offline: an offline user should lapse from the directory, not refresh it late.
+Presence operations are not queued while the link is down, nor while it reconnects: an offline user should lapse from the directory, not refresh it late.
+
+"Down" means no request is sent and no reply is taken. The TCP connections to the nodes stay open, and the middleware's round-trip probes, which are TCP handshakes, go on. The cloud sees no request from the process.
+
+Every link change is a compare-and-swap. A write is queued only under the outbox lock, and only if the link is still down; reconnect puts the link up under that same lock. A write therefore can never be left in the outbox of a process that is online. An operator's `go_offline` during a reconnect is kept, and the episode continues. Only one reconnect runs at a time.
 
 Reconnecting (`Middleware::reconnect`):
 1. **Catch up.** Fetch what changed in the process's zones since the cache's log position (`ChangesSince`, paging until complete).
-2. **Find conflicts.** A queued update whose target the cloud changed after the update was queued is a `concurrent_update`. The owner's change still goes in, since the owner is authoritative for its own resource (plan decision 9); the conflict is logged.
-3. **Replay.** Send the outbox in order, each request under its original request id. The cloud's request table returns the stored result for one it had already committed (invariant I1), so replay is idempotent, including for a write that reached the cloud just before the link went down. A replay the cloud refuses is a `refused_on_replay` conflict. An entry whose TTL ran out first is obsolete: it is dropped and counted. Writes made meanwhile join the back of the queue. The link goes online only when the queue is empty, under its lock, so a new write never overtakes an older one.
+2. **Find conflicts.** A queued update whose target the cloud changed after the cache's last catch-up before the update was queued is a `concurrent_update`. The owner's change still goes in, since the owner is authoritative for its own resource (plan decision 9). The conflict is logged once per request and episode. The window is from that last catch-up, up to 2 s before the link went down, to step 1, so it has known limits:
+   - **False positives:** a change in the last seconds before the link went down counts too, including the user's own update committed just before it. The cloud does not say who wrote a change.
+   - **False negatives:** a change after step 1 but before the entry's replay is missed, as is one a lagging node had not yet applied when it answered step 1.
+3. **Replay.** Send the outbox in order, each request under its original request id, with its timestamp renewed. The cloud times a write when it arrives. An old timestamp would drag the committed clients' clock back for every client (DL-072), since replays can be most of the recent writes. Obsolescence is still judged by the original time. The cloud's request table returns the stored result for one it had already committed (invariant I1), so replay is idempotent, including for a write that reached the cloud just before the link went down. A replay the cloud refuses is a `refused_on_replay` conflict. An entry whose TTL ran out first is obsolete: it is dropped and counted. An entry that can never be encoded (larger than a frame) is dropped as `unsendable`, so it cannot keep the process offline for good. Writes made meanwhile join the back of the queue. The link goes online only when the queue is empty, under its lock, so a new write never overtakes an older one.
 4. **Catch up again,** to see the replayed writes committed.
+
+If the cloud cannot be reached, or the link is taken down during a reconnect, the attempt stops with the link down. The outbox keeps what was not replayed, and the next attempt continues the same episode. The `reconciled` event reports the episode's totals:
+- `offline_ms`: until the first attempt;
+- `delay_ms`: from the first attempt until the final catch-up is done.
+
+**Convergence.** The replay is serial, so reconnecting ends only if the process writes more slowly than one replay round trip; otherwise new writes keep joining the queue. At 800 ops/s over 12 processes, a process writes about 60 times a second. Replays ran at several hundred a second in the smoke runs, for example 656 in 2.7 s, catch-ups included.
 
 A queued request's sequence number stays outstanding until its replay is answered, or until it is dropped as obsolete. `ackedUpTo` therefore waits for it, and the nodes keep its request-table row until then (DL-048). A read made offline takes no sequence number.
 
@@ -54,7 +66,8 @@ The outbox is also written to `client<m>-<p>.outbox.jsonl` beside the process's 
   - replays and items fetched per episode;
   - conflicts by type, obsolete drops;
   - offline reads answered from the cache.
-- Demo step 8, "Offline peer" (`experiments/demo.sh`): one client process goes offline for 15 s while the others keep writing, and its episode is shown from its event log.
+- Demo step 8, "Offline peer" (`experiments/demo.sh`): one more client process per client machine goes offline for 15 s while the others keep writing, and its episode is narrated from its event log.
+- Replays and the cache's catch-up reads are logged with phase `reconcile`, so `analysis/analyze.py`'s latency and throughput leave them out.
 
 ## Events
 

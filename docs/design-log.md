@@ -1025,3 +1025,24 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - `an_offline_client_reads_its_cache_replays_its_writes_and_reports_the_conflict` against three real nodes, 6 of 6 runs.
   - `analysis/test_phase2_offline.py`.
   - The smoke run above: every episode reconciled.
+- Amended 2026-12-04 after an independent review of this completion. Nothing it found made the nodes diverge. The fixes:
+  - **Stranded writes.** The link was checked outside the outbox lock, and the outbox file was written before the lock was taken. A write could join the outbox just after reconnect put the link up: left there while the process was online, replayed after newer writes at the next episode, or never. A write is now queued only under the outbox lock, and only if the link is still down; reconnect puts the link up under that same lock. The analysis reports `stranded` (queued minus replayed and dropped) per run, which must be 0; it was 0 in all 30 episodes of the earlier smoke run.
+  - **Link races.** Every link change is now a compare-and-swap. Before:
+    - an operator's `go_offline` during the drain was overwritten when the drain put the link up;
+    - two concurrent reconnects could both replay, and both pop, so one entry was lost.
+    Now only one reconnect runs at a time, and an entry is removed by id.
+  - **An entry that cannot be encoded** (larger than a frame) kept the process offline for good. It is now dropped as `unsendable`.
+  - **Replay timestamps.** Replays kept their original timestamps. During a long episode they can be most of the cloud's last 31 writes, so they dragged the committed clients' clock (DL-072) back by up to the episode's length, beyond its 5 s slack, for every client. A replay now carries a fresh timestamp; obsolescence is still judged by the original one.
+  - **Counting across attempts.** A failed reconnect logged a fresh `offline_start` and lost its counts. Its conflicts were logged again on the next attempt. Attempts now continue one episode, with totals kept across them, and each conflict is logged once.
+  - **Closed-loop livelock.** A closed-loop user with no think time spun without yielding while offline; it now pauses 10 ms.
+  - **Cache.** Cached resource reads release expired holds, as the cloud does, and the cache prunes what expired over a minute ago.
+  - **Analysis.**
+    - Replays and catch-up reads are logged with phase `reconcile`, so `analyze.py` leaves them out of latency and throughput.
+    - Only episodes that begin in the measured window count.
+    - The delay plot has one panel per series.
+  - **Sweep.** It gained an r400-d10 point, so the update-rate series has three points.
+  - **Documented limits:**
+    - the conflict window is from the last catch-up, up to 2 s before the link went down, to the first catch-up after it. Changes in that span count even when they are the user's own, and later ones are missed;
+    - a serial replay converges only while a process writes more slowly than it replays;
+    - "down" means no request or reply; the TCP connections and the round-trip probes stay up.
+  - Evidence: `going_offline_during_the_replay_is_respected_and_nothing_is_lost`, `two_reconnects_at_once_do_not_replay_or_drop_twice`, `an_entry_that_cannot_be_encoded_is_dropped_not_kept_forever` (client), `nothing_is_queued_once_the_link_is_up_again` (unit), and `analysis/test_phase2_offline.py` (warm-up episode excluded, `stranded` = 0).

@@ -165,6 +165,12 @@ async fn closed_user(run: Arc<Run>, mw: Middleware, user: Arc<User>, think_ms: u
         run.inflight.fetch_add(1, Ordering::Relaxed);
         issue(&run, &mw, &user, op, kind, None).await;
         run.inflight.fetch_sub(1, Ordering::Relaxed);
+        if mw.is_offline() {
+            // Offline, a request returns at once (queued, or from the
+            // cache): without a pause a user with no think time would never
+            // yield, and the process would never reconnect.
+            time::sleep(Duration::from_millis(10)).await;
+        }
         if think_ms > 0 {
             time::sleep(Duration::from_secs_f64(rng.exp(think_ms as f64 / 1000.0))).await;
         }
