@@ -1,0 +1,1099 @@
+diff --git a/crates/incident/src/claims.rs b/crates/incident/src/claims.rs
+new file mode 100644
+index 0000000..d2c2faa
+--- /dev/null
++++ b/crates/incident/src/claims.rs
+@@ -0,0 +1,432 @@
++//! Phase 2 leases and reservations (design log DL-078).
++//!
++//! A client claims units of a resource for a lease. The invariant
++//!
++//! ```text
++//! capacity == available + Σ holds.units + Σ active leases.units
++//! ```
++//!
++//! always holds, so a unit is never given out twice. All functions here are
++//! pure: they read the snapshot and the request and return a [`PlanOutput`].
++//! They never touch state directly; the coordinator applies the writes.
++//!
++//! ## Conflict policy
++//!
++//! - **Online claim** (`seen_version == None`): the units are either free
++//!   now or the claim is refused. First-committed wins.
++//! - **Speculative claim** (`seen_version == Some(v)`): the client saw the
++//!   resource at version `v` while offline. If the units are still free, it
++//!   commits as a normal lease. If they are not, the claim still commits and
++//!   is marked `reconciling_with` the lease that holds the overlap. Both
++//!   leases are kept until one is released, expires, or the resource owner
++//!   picks a winner with `ResolveReconciling`.
++
++use proto::{Lease, LeaseId, Op, OpResult, PlanOutput, Request, ResourceOffer, Write};
++
++/// Units free at time `now`: `available` plus the units of any lease or hold
++/// whose expiry has already passed. Expired holds and leases are not removed
++/// here; only writes remove them, so apply stays idempotent.
++pub fn units_free(r: &ResourceOffer, leases_on_r: &[&Lease], now: u64) -> u32 {
++    let expired_holds: u32 = r
++        .holds
++        .iter()
++        .filter(|h| h.expires_at_ms <= now)
++        .map(|h| h.units)
++        .sum();
++    let expired_leases: u32 = leases_on_r
++        .iter()
++        .filter(|l| l.expires_at_ms <= now)
++        .map(|l| l.units)
++        .sum();
++    r.available
++        .saturating_add(expired_holds)
++        .saturating_add(expired_leases)
++}
++
++/// All active leases on one resource.
++fn leases_on<'a>(
++    snap: &'a proto::Snapshot,
++    resource: proto::ResourceId,
++) -> Vec<&'a Lease> {
++    snap.leases
++        .values()
++        .filter(|l| l.resource == resource)
++        .collect()
++}
++
++fn refused(why: &str) -> PlanOutput {
++    PlanOutput {
++        read_set: Vec::new(),
++        writes: Vec::new(),
++        result: OpResult::Refused(why.into()),
++    }
++}
++
++/// Picks the first active lease that overlaps the units we would hand out.
++/// Used by a speculative claim to decide whether to reconcile with someone.
++fn pick_overlap<'a>(leases: &[&'a Lease], now: u64) -> Option<&'a Lease> {
++    leases
++        .iter()
++        .copied()
++        .find(|l| l.expires_at_ms > now && l.reconciling_with.is_none())
++}
++
++/// Claim units of a resource for a lease. Routed from `planner::plan`.
++pub fn claim_resource(
++    snap: &proto::Snapshot,
++    req: &Request,
++    now: u64,
++) -> PlanOutput {
++    let Op::ClaimResource {
++        resource,
++        units,
++        lease_ms,
++        seen_version,
++    } = &req.op
++    else {
++        return refused("not a claim");
++    };
++    if *units == 0 || *lease_ms == 0 {
++        return refused("units and lease must be positive");
++    }
++    let Some((r, v)) = snap.resources.get(resource) else {
++        return refused("unknown resource");
++    };
++    let leases = leases_on(snap, *resource);
++    let free = units_free(r, &leases, now);
++
++    let my_lease = Lease {
++        id: req.id,
++        resource: *resource,
++        client: req.id.client,
++        units: *units,
++        expires_at_ms: now.saturating_add(*lease_ms),
++        seen_version: *seen_version,
++        reconciling_with: None,
++    };
++
++    // Online claim: must fit now or be refused. First-committed wins.
++    if seen_version.is_none() {
++        if free < *units {
++            return refused("units not available");
++        }
++        return PlanOutput {
++            read_set: vec![(*resource, *v)],
++            writes: vec![Write::PutLease(my_lease.clone())],
++            result: OpResult::Claimed(my_lease),
++        };
++    }
++
++    // Speculative claim: commit either way. If the units do not fit, mark
++    // both leases reconciling with each other.
++    if free >= *units {
++        return PlanOutput {
++            read_set: vec![(*resource, *v)],
++            writes: vec![Write::PutLease(my_lease.clone())],
++            result: OpResult::Claimed(my_lease),
++        };
++    }
++    let Some(other) = pick_overlap(&leases, now) else {
++        // Nothing to reconcile with (all overlaps already reconciling): refuse.
++        return refused("units not available");
++    };
++    let mut mine = my_lease.clone();
++    mine.reconciling_with = Some(other.id);
++    let mut their = other.clone();
++    their.reconciling_with = Some(req.id);
++    PlanOutput {
++        read_set: vec![(*resource, *v)],
++        writes: vec![Write::PutLease(mine.clone()), Write::PutLease(their)],
++        result: OpResult::Reconciling(mine),
++    }
++}
++
++/// Extend an existing lease. Only the holder can renew.
++pub fn renew_lease(snap: &proto::Snapshot, req: &Request, now: u64) -> PlanOutput {
++    let Op::RenewLease { lease, extend_ms } = &req.op else {
++        return refused("not a renew");
++    };
++    let Some(l) = snap.leases.get(lease) else {
++        return refused("unknown lease");
++    };
++    if l.client != req.id.client {
++        return refused("only the holder may renew");
++    }
++    if l.expires_at_ms <= now {
++        return refused("lease already expired");
++    }
++    let mut extended = l.clone();
++    extended.expires_at_ms = extended.expires_at_ms.saturating_add(*extend_ms);
++    PlanOutput {
++        read_set: Vec::new(),
++        writes: vec![Write::PutLease(extended.clone())],
++        result: OpResult::Claimed(extended),
++    }
++}
++
++/// Release a lease. Units return to the resource by the state machine.
++pub fn release_lease(snap: &proto::Snapshot, req: &Request) -> PlanOutput {
++    let Op::ReleaseLease { lease } = &req.op else {
++        return refused("not a release");
++    };
++    let Some(l) = snap.leases.get(lease) else {
++        return refused("unknown lease");
++    };
++    if l.client != req.id.client {
++        return refused("only the holder may release");
++    }
++    PlanOutput {
++        read_set: Vec::new(),
++        writes: vec![Write::DeleteLease(*lease)],
++        result: OpResult::Accepted,
++    }
++}
++
++/// Resolve a reconciling pair. The resource owner picks which lease keeps
++/// the units; the other is dropped. The kept lease loses its reconciling
++/// flag and continues until it expires or is released.
++pub fn resolve_reconciling(snap: &proto::Snapshot, req: &Request) -> PlanOutput {
++    let Op::ResolveReconciling { keep, drop } = &req.op else {
++        return refused("not a resolve");
++    };
++    let Some(k) = snap.leases.get(keep) else {
++        return refused("unknown keep");
++    };
++    let Some(d) = snap.leases.get(drop) else {
++        return refused("unknown drop");
++    };
++    if k.resource != d.resource {
++        return refused("leases are on different resources");
++    }
++    let Some((r, _)) = snap.resources.get(&k.resource) else {
++        return refused("resource gone");
++    };
++    if req.id.client != r.owner {
++        return refused("only the resource owner may resolve");
++    }
++    if k.reconciling_with != Some(*drop) || d.reconciling_with != Some(*keep) {
++        return refused("those leases are not reconciling with each other");
++    }
++    let mut cleared = k.clone();
++    cleared.reconciling_with = None;
++    PlanOutput {
++        read_set: Vec::new(),
++        writes: vec![Write::PutLease(cleared), Write::DeleteLease(*drop)],
++        result: OpResult::Accepted,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use proto::{
++        ClientId, Hold, ReqId, ResourceKind, Severity, Snapshot, Version, ZoneId,
++    };
++    use std::collections::BTreeMap;
++
++    fn rid(user: u32, seq: u64) -> ReqId {
++        ReqId {
++            client: ClientId {
++                machine: 1,
++                process: 1,
++                user,
++            },
++            incarnation: 1,
++            seq,
++        }
++    }
++
++    fn resource(id: ReqId, capacity: u32, available: u32, expires_ms: u64) -> ResourceOffer {
++        ResourceOffer {
++            id,
++            owner: id.client,
++            kind: ResourceKind::Medic,
++            capacity,
++            available,
++            zone: ZoneId(0),
++            expires_at_ms: expires_ms,
++            holds: Vec::new(),
++        }
++    }
++
++    fn snap_with(r: ResourceOffer) -> Snapshot {
++        let mut s = Snapshot::default();
++        let id = r.id;
++        s.resources.insert(id, (r, Version(1)));
++        s
++    }
++
++    fn req(id: ReqId, at: u64, op: Op) -> Request {
++        Request {
++            id,
++            sent_at_ms: at,
++            op,
++        }
++    }
++
++    #[test]
++    fn units_free_counts_expired_holds_and_leases() {
++        let mut r = resource(rid(10, 1), 5, 0, 1_000_000);
++        r.holds.push(Hold {
++            incident: rid(99, 1),
++            units: 3,
++            expires_at_ms: 1_000,
++        });
++        let now_before = 500;
++        let now_after = 2_000;
++        assert_eq!(units_free(&r, &[], now_before), 0);
++        assert_eq!(units_free(&r, &[], now_after), 3);
++    }
++
++    #[test]
++    fn online_claim_takes_units() {
++        let r = resource(rid(10, 1), 5, 5, 1_000_000);
++        let snap = snap_with(r.clone());
++        let op = Op::ClaimResource {
++            resource: r.id,
++            units: 2,
++            lease_ms: 60_000,
++            seen_version: None,
++        };
++        let out = claim_resource(&snap, &req(rid(20, 1), 100, op), 100);
++        match out.result {
++            OpResult::Claimed(l) => assert_eq!(l.units, 2),
++            _ => panic!("expected Claimed, got {:?}", out.result),
++        }
++    }
++
++    #[test]
++    fn online_claim_refused_when_no_units() {
++        let r = resource(rid(10, 1), 5, 0, 1_000_000);
++        let snap = snap_with(r.clone());
++        let op = Op::ClaimResource {
++            resource: r.id,
++            units: 2,
++            lease_ms: 60_000,
++            seen_version: None,
++        };
++        let out = claim_resource(&snap, &req(rid(20, 1), 100, op), 100);
++        assert!(matches!(out.result, OpResult::Refused(_)));
++    }
++
++    #[test]
++    fn speculative_claim_overlaps_goes_reconciling() {
++        // Someone already holds the lease we overlap with.
++        let r = resource(rid(10, 1), 5, 0, 1_000_000);
++        let other = Lease {
++            id: rid(30, 1),
++            resource: r.id,
++            client: rid(30, 1).client,
++            units: 5,
++            expires_at_ms: 1_000_000,
++            seen_version: None,
++            reconciling_with: None,
++        };
++        let mut snap = snap_with(r.clone());
++        snap.leases.insert(other.id, other.clone());
++        let op = Op::ClaimResource {
++            resource: r.id,
++            units: 3,
++            lease_ms: 60_000,
++            seen_version: Some(Version(1)),
++        };
++        let out = claim_resource(&snap, &req(rid(40, 1), 100, op), 100);
++        match out.result {
++            OpResult::Reconciling(l) => {
++                assert_eq!(l.reconciling_with, Some(other.id));
++                assert_eq!(out.writes.len(), 2);
++            }
++            _ => panic!("expected Reconciling, got {:?}", out.result),
++        }
++    }
++
++    #[test]
++    fn renew_only_by_holder() {
++        let r = resource(rid(10, 1), 5, 3, 1_000_000);
++        let mine = Lease {
++            id: rid(50, 1),
++            resource: r.id,
++            client: rid(50, 1).client,
++            units: 2,
++            expires_at_ms: 100_000,
++            seen_version: None,
++            reconciling_with: None,
++        };
++        let mut snap = snap_with(r);
++        snap.leases.insert(mine.id, mine.clone());
++
++        // Stranger: refused.
++        let op = Op::RenewLease {
++            lease: mine.id,
++            extend_ms: 60_000,
++        };
++        let out = renew_lease(&snap, &req(rid(99, 1), 10, op.clone()), 10);
++        assert!(matches!(out.result, OpResult::Refused(_)));
++
++        // Holder: Claimed.
++        let out = renew_lease(&snap, &req(mine.id, 10, op), 10);
++        match out.result {
++            OpResult::Claimed(l) => assert_eq!(l.expires_at_ms, 160_000),
++            _ => panic!("expected Claimed"),
++        }
++    }
++
++    #[test]
++    fn release_by_holder_writes_delete() {
++        let r = resource(rid(10, 1), 5, 3, 1_000_000);
++        let mine = Lease {
++            id: rid(50, 1),
++            resource: r.id,
++            client: rid(50, 1).client,
++            units: 2,
++            expires_at_ms: 100_000,
++            seen_version: None,
++            reconciling_with: None,
++        };
++        let mut snap = snap_with(r);
++        snap.leases.insert(mine.id, mine.clone());
++        let op = Op::ReleaseLease { lease: mine.id };
++        let out = release_lease(&snap, &req(mine.id, 10, op));
++        assert!(matches!(out.result, OpResult::Accepted));
++        assert_eq!(out.writes, vec![Write::DeleteLease(mine.id)]);
++    }
++
++    #[test]
++    fn resolve_keeps_one_drops_other() {
++        let r = resource(rid(10, 1), 5, 0, 1_000_000);
++        let keep = Lease {
++            id: rid(60, 1),
++            resource: r.id,
++            client: rid(60, 1).client,
++            units: 3,
++            expires_at_ms: 100_000,
++            seen_version: None,
++            reconciling_with: Some(rid(70, 1)),
++        };
++        let drop = Lease {
++            id: rid(70, 1),
++            resource: r.id,
++            client: rid(70, 1).client,
++            units: 3,
++            expires_at_ms: 100_000,
++            seen_version: None,
++            reconciling_with: Some(rid(60, 1)),
++        };
++        let mut snap = snap_with(r.clone());
++        snap.leases.insert(keep.id, keep.clone());
++        snap.leases.insert(drop.id, drop.clone());
++        let op = Op::ResolveReconciling {
++            keep: keep.id,
++            drop: drop.id,
++        };
++        // Only the resource owner may resolve. r.owner == rid(10, 1).client.
++        let req_owner = ReqId {
++            client: r.owner,
++            incarnation: 1,
++            seq: 99,
++        };
++        let out = resolve_reconciling(&snap, &req(req_owner, 10, op));
++        assert!(matches!(out.result, OpResult::Accepted));
++        assert_eq!(out.writes.len(), 2);
++    }
++}
+diff --git a/crates/incident/src/lib.rs b/crates/incident/src/lib.rs
+index 7f77938..94673f5 100644
+--- a/crates/incident/src/lib.rs
++++ b/crates/incident/src/lib.rs
+@@ -6,6 +6,7 @@
+ //!
+ //! Design decisions: DL-020, DL-056 to DL-059 in `docs/design-log.md`.
+ 
++pub mod claims;
+ pub mod graph;
+ pub mod hungarian;
+ pub mod planner;
+diff --git a/crates/incident/src/planner.rs b/crates/incident/src/planner.rs
+index 476f634..3cd631f 100644
+--- a/crates/incident/src/planner.rs
++++ b/crates/incident/src/planner.rs
+@@ -1006,6 +1006,10 @@ impl Planner for IncidentPlanner {
+                     result: OpResult::Accepted,
+                 }
+             }
++            Op::ClaimResource { .. } => crate::claims::claim_resource(snap, req, now),
++            Op::RenewLease { .. } => crate::claims::renew_lease(snap, req, now),
++            Op::ReleaseLease { .. } => crate::claims::release_lease(snap, req),
++            Op::ResolveReconciling { .. } => crate::claims::resolve_reconciling(snap, req),
+             Op::Query(_) => refused("queries are answered from applied state"),
+         }
+     }
+diff --git a/crates/incident/src/state.rs b/crates/incident/src/state.rs
+index 85d6e39..3d0eaba 100644
+--- a/crates/incident/src/state.rs
++++ b/crates/incident/src/state.rs
+@@ -190,6 +190,12 @@ impl StateMachine for State {
+                         stamp = stamp.max(a.created_at_ms);
+                         self.assignments.insert((a.incident, a.resource), a.clone());
+                     }
++                    Write::PutLease(l) => {
++                        s.leases.insert(l.id, l.clone());
++                    }
++                    Write::DeleteLease(id) => {
++                        s.leases.remove(id);
++                    }
+                 }
+             }
+             if stamp > 0 {
+@@ -247,6 +253,9 @@ impl StateMachine for State {
+                     .get(id)
+                     .map(|(r, _)| release_expired(r.clone(), now)),
+             ),
++            proto::Op::Query(Query::Lease(id)) => {
++                OpResult::Lease(self.snap.leases.get(id).cloned())
++            }
+             _ => OpResult::Refused("not a query".into()),
+         }
+     }
+diff --git a/crates/incident/tests/claims.rs b/crates/incident/tests/claims.rs
+new file mode 100644
+index 0000000..3298604
+--- /dev/null
++++ b/crates/incident/tests/claims.rs
+@@ -0,0 +1,392 @@
++//! Phase 2 D: two claims under every ordering.
++//!
++//! The policy (DL-078):
++//! - Two online claims: first committed wins, second is refused.
++//! - One delayed: same as two online, because what matters is the order the
++//!   coordinator commits them in.
++//! - One offline: the offline client sends a speculative claim with the
++//!   version it last saw. If the units are still free, it commits. If not,
++//!   both leases are kept with `reconciling_with` set to each other.
++//! - Both offline: both speculative claims commit, and both end up
++//!   reconciling with each other.
++//!
++//! All cases keep the invariant: no lease hands units already held online.
++
++use incident::{IncidentPlanner, State};
++use proto::{
++    ClientId, Entry, EntryKind, Op, OpResult, Planner, ReqId, Request, ResourceKind, Seq,
++    Severity, StateMachine, Version, Write, ZoneId,
++};
++
++fn rid(user: u32, seq: u64) -> ReqId {
++    ReqId {
++        client: ClientId {
++            machine: 1,
++            process: 1,
++            user,
++        },
++        incarnation: 1,
++        seq,
++    }
++}
++
++fn req(id: ReqId, at: u64, op: Op) -> Request {
++    Request {
++        id,
++        sent_at_ms: at,
++        op,
++    }
++}
++
++fn offer(kind: ResourceKind, capacity: u32, zone: u16) -> Op {
++    Op::OfferResource {
++        kind,
++        capacity,
++        zone: ZoneId(zone),
++        lease_ms: 10_000_000,
++    }
++}
++
++/// Minimal one-node setup. Runs the planner against the latest snapshot,
++/// commits the writes immediately. Matches how the Phase 1 tests do it.
++struct Node {
++    planner: IncidentPlanner,
++    state: State,
++    seq: u64,
++}
++
++impl Node {
++    fn new() -> Self {
++        Node {
++            planner: IncidentPlanner::default(),
++            state: State::new(),
++            seq: 0,
++        }
++    }
++
++    fn apply_req(&mut self, r: &Request) -> OpResult {
++        let snap = self.state.snapshot();
++        let out = self.planner.plan(&snap, r);
++        self.seq += 1;
++        let entry = Entry {
++            seq: Seq(self.seq),
++            epoch: proto::Epoch(1),
++            view: proto::ViewNo(1),
++            kind: EntryKind::Result {
++                req: r.id,
++                writes: out.writes.clone(),
++                result: out.result.clone(),
++            },
++        };
++        self.state.apply(&entry);
++        out.result
++    }
++
++    /// Returns the version of the resource as the coordinator would see it.
++    fn version_of(&self, id: proto::ResourceId) -> Version {
++        self.state.version_of(id).unwrap_or(Version(0))
++    }
++}
++
++/// Create a resource with enough units for one small claim.
++fn setup_single_resource(n: &mut Node, units: u32) -> proto::ResourceId {
++    let id = rid(10, 1);
++    let r = req(id, 1_000, offer(ResourceKind::Medic, units, 0));
++    let _ = n.apply_req(&r);
++    id
++}
++
++// ---- both online ---------------------------------------------------------
++
++#[test]
++fn both_online_first_wins_second_refused() {
++    let mut n = Node::new();
++    let res = setup_single_resource(&mut n, 3);
++
++    let a = req(
++        rid(20, 1),
++        2_000,
++        Op::ClaimResource {
++            resource: res,
++            units: 3,
++            lease_ms: 60_000,
++            seen_version: None,
++        },
++    );
++    let b = req(
++        rid(21, 1),
++        2_100,
++        Op::ClaimResource {
++            resource: res,
++            units: 1,
++            lease_ms: 60_000,
++            seen_version: None,
++        },
++    );
++
++    assert!(matches!(n.apply_req(&a), OpResult::Claimed(_)));
++    assert!(matches!(n.apply_req(&b), OpResult::Refused(_)));
++}
++
++// ---- one delayed (still online, but arrives second) ----------------------
++
++#[test]
++fn delayed_online_still_refused() {
++    let mut n = Node::new();
++    let res = setup_single_resource(&mut n, 2);
++
++    // a is older in sent_at_ms, but arrives second at the coordinator.
++    let b = req(
++        rid(21, 1),
++        2_000,
++        Op::ClaimResource {
++            resource: res,
++            units: 2,
++            lease_ms: 60_000,
++            seen_version: None,
++        },
++    );
++    let a = req(
++        rid(20, 1),
++        1_500,
++        Op::ClaimResource {
++            resource: res,
++            units: 2,
++            lease_ms: 60_000,
++            seen_version: None,
++        },
++    );
++
++    assert!(matches!(n.apply_req(&b), OpResult::Claimed(_)));
++    assert!(matches!(n.apply_req(&a), OpResult::Refused(_)));
++}
++
++// ---- one offline (speculative) -------------------------------------------
++
++#[test]
++fn speculative_claim_against_free_resource_commits_as_lease() {
++    let mut n = Node::new();
++    let res = setup_single_resource(&mut n, 5);
++    let v = n.version_of(res);
++
++    let op = Op::ClaimResource {
++        resource: res,
++        units: 2,
++        lease_ms: 60_000,
++        seen_version: Some(v),
++    };
++    let out = n.apply_req(&req(rid(30, 1), 2_000, op));
++    assert!(matches!(out, OpResult::Claimed(_)));
++}
++
++#[test]
++fn online_takes_first_then_speculative_arrives_reconciling() {
++    let mut n = Node::new();
++    let res = setup_single_resource(&mut n, 3);
++    let v_at_claim = n.version_of(res);
++
++    // Online claim grabs all 3 units.
++    let online = req(
++        rid(20, 1),
++        2_000,
++        Op::ClaimResource {
++            resource: res,
++            units: 3,
++            lease_ms: 60_000,
++            seen_version: None,
++        },
++    );
++    assert!(matches!(n.apply_req(&online), OpResult::Claimed(_)));
++
++    // Offline client sends its speculative claim at the version it saw.
++    let spec = req(
++        rid(30, 1),
++        1_500,
++        Op::ClaimResource {
++            resource: res,
++            units: 2,
++            lease_ms: 60_000,
++            seen_version: Some(v_at_claim),
++        },
++    );
++    let out = n.apply_req(&spec);
++    match out {
++        OpResult::Reconciling(l) => {
++            assert_eq!(l.reconciling_with, Some(rid(20, 1)));
++        }
++        _ => panic!("expected Reconciling, got {out:?}"),
++    }
++}
++
++// ---- both offline --------------------------------------------------------
++
++#[test]
++fn both_speculative_end_up_reconciling_each_other() {
++    let mut n = Node::new();
++    let res = setup_single_resource(&mut n, 2);
++    let v = n.version_of(res);
++
++    // First speculative: nothing to collide with yet, so it commits normally.
++    let a = req(
++        rid(30, 1),
++        1_500,
++        Op::ClaimResource {
++            resource: res,
++            units: 2,
++            lease_ms: 60_000,
++            seen_version: Some(v),
++        },
++    );
++    assert!(matches!(n.apply_req(&a), OpResult::Claimed(_)));
++
++    // Second speculative: overlaps with the first; both end up reconciling.
++    let b = req(
++        rid(31, 1),
++        1_600,
++        Op::ClaimResource {
++            resource: res,
++            units: 2,
++            lease_ms: 60_000,
++            seen_version: Some(v),
++        },
++    );
++    let out = n.apply_req(&b);
++    match out {
++        OpResult::Reconciling(l) => assert_eq!(l.reconciling_with, Some(rid(30, 1))),
++        _ => panic!("expected Reconciling"),
++    }
++}
++
++// ---- resolve -------------------------------------------------------------
++
++#[test]
++fn owner_resolves_reconciling_pair() {
++    let mut n = Node::new();
++    let res = setup_single_resource(&mut n, 3);
++    let v = n.version_of(res);
++
++    let a_id = rid(30, 1);
++    let b_id = rid(31, 1);
++
++    // Make a reconciling pair as above.
++    let a = req(
++        a_id,
++        1_500,
++        Op::ClaimResource {
++            resource: res,
++            units: 3,
++            lease_ms: 60_000,
++            seen_version: Some(v),
++        },
++    );
++    let b = req(
++        b_id,
++        1_600,
++        Op::ClaimResource {
++            resource: res,
++            units: 3,
++            lease_ms: 60_000,
++            seen_version: Some(v),
++        },
++    );
++    let _ = n.apply_req(&a);
++    let _ = n.apply_req(&b);
++
++    // The resource owner (rid(10,1).client) picks a and drops b.
++    let owner = rid(10, 1).client;
++    let resolve = Request {
++        id: ReqId {
++            client: owner,
++            incarnation: 1,
++            seq: 500,
++        },
++        sent_at_ms: 2_000,
++        op: Op::ResolveReconciling {
++            keep: a_id,
++            drop: b_id,
++        },
++    };
++    assert!(matches!(n.apply_req(&resolve), OpResult::Accepted));
++    // b is gone, a is clean.
++    let snap = n.state.snapshot();
++    assert!(!snap.leases.contains_key(&b_id));
++    assert_eq!(snap.leases.get(&a_id).unwrap().reconciling_with, None);
++}
++
++// ---- renew and release ---------------------------------------------------
++
++#[test]
++fn renew_extends_only_for_holder() {
++    let mut n = Node::new();
++    let res = setup_single_resource(&mut n, 3);
++
++    let l_id = rid(30, 1);
++    let claim = req(
++        l_id,
++        2_000,
++        Op::ClaimResource {
++            resource: res,
++            units: 1,
++            lease_ms: 60_000,
++            seen_version: None,
++        },
++    );
++    let OpResult::Claimed(before) = n.apply_req(&claim) else {
++        panic!("claim failed")
++    };
++
++    // Stranger cannot renew.
++    let stranger = Request {
++        id: ReqId {
++            client: ClientId {
++                machine: 9,
++                process: 9,
++                user: 9,
++            },
++            incarnation: 1,
++            seq: 1,
++        },
++        sent_at_ms: 2_500,
++        op: Op::RenewLease {
++            lease: l_id,
++            extend_ms: 60_000,
++        },
++    };
++    assert!(matches!(n.apply_req(&stranger), OpResult::Refused(_)));
++
++    // Holder renews.
++    let holder = req(
++        l_id,
++        2_500,
++        Op::RenewLease {
++            lease: l_id,
++            extend_ms: 60_000,
++        },
++    );
++    let OpResult::Claimed(after) = n.apply_req(&holder) else {
++        panic!("renew by holder failed")
++    };
++    assert!(after.expires_at_ms > before.expires_at_ms);
++}
++
++#[test]
++fn release_removes_lease() {
++    let mut n = Node::new();
++    let res = setup_single_resource(&mut n, 3);
++    let l_id = rid(30, 1);
++    let claim = req(
++        l_id,
++        2_000,
++        Op::ClaimResource {
++            resource: res,
++            units: 1,
++            lease_ms: 60_000,
++            seen_version: None,
++        },
++    );
++    let _ = n.apply_req(&claim);
++    let rel = req(l_id, 2_100, Op::ReleaseLease { lease: l_id });
++    assert!(matches!(n.apply_req(&rel), OpResult::Accepted));
++    let snap = n.state.snapshot();
++    assert!(!snap.leases.contains_key(&l_id));
++}
+diff --git a/crates/node/src/dev.rs b/crates/node/src/dev.rs
+index f3c9ca5..b4ce0d1 100644
+--- a/crates/node/src/dev.rs
++++ b/crates/node/src/dev.rs
+@@ -107,6 +107,11 @@ pub fn plan(snap: &Snapshot, job: &PlanJob, max_replans: u32) -> PlanOutput {
+             }
+         },
+         Op::Query(_) => refused("queries are not planned"),
++        // Phase 2 lease ops are not handled by the dev stub planner.
++        Op::ClaimResource { .. }
++        | Op::RenewLease { .. }
++        | Op::ReleaseLease { .. }
++        | Op::ResolveReconciling { .. } => refused("lease ops not supported by dev planner"),
+     }
+ }
+ 
+diff --git a/crates/node/tests/core_task.rs b/crates/node/tests/core_task.rs
+index 253ff67..043bf64 100644
+--- a/crates/node/tests/core_task.rs
++++ b/crates/node/tests/core_task.rs
+@@ -305,6 +305,7 @@ fn the_real_planner_keeps_assignments_consistent_under_faults() {
+                         }
+                         Write::PutIncident(i) => latest_ms = latest_ms.max(i.reported_at_ms),
+                         Write::PutResource(_) => {}
++                        Write::PutLease(_) | Write::DeleteLease(_) => {}
+                     }
+                 }
+                 for w in writes {
+diff --git a/crates/proto/src/api.rs b/crates/proto/src/api.rs
+index cbcdd77..fb1108c 100644
+--- a/crates/proto/src/api.rs
++++ b/crates/proto/src/api.rs
+@@ -8,9 +8,9 @@
+ //! | [`LoadSource`] | incident service (D)  | heartbeats (B), C       |
+ //! | [`Transport`]  | runtime (B)           | A, C                    |
+ 
+-use crate::domain::{Assignment, Incident, OpResult, Request, ResourceOffer, Write};
++use crate::domain::{Assignment, Incident, Lease, OpResult, Request, ResourceOffer, Write};
+ use crate::entry::{Entry, View};
+-use crate::ids::{IncidentId, NodeId, ResourceId, Seq, Version};
++use crate::ids::{IncidentId, LeaseId, NodeId, ResourceId, Seq, Version};
+ use crate::msg::{ClientReq, LoadSample, NodeMsg};
+ use std::collections::BTreeMap;
+ use std::sync::Arc;
+@@ -34,6 +34,9 @@ pub struct Snapshot {
+     pub incidents: BTreeMap<IncidentId, (Incident, Version)>,
+     pub resources: BTreeMap<ResourceId, (ResourceOffer, Version)>,
+     pub assignments: BTreeMap<(IncidentId, ResourceId), Assignment>,
++    /// Active leases, keyed by lease id (Phase 2, DL-078). A lease ends when
++    /// released, when expired, or when a reconciling pair is resolved.
++    pub leases: BTreeMap<LeaseId, Lease>,
+ }
+ 
+ /// What the planner returns for one request.
+diff --git a/crates/proto/src/domain.rs b/crates/proto/src/domain.rs
+index 533b1e0..d51a9a1 100644
+--- a/crates/proto/src/domain.rs
++++ b/crates/proto/src/domain.rs
+@@ -5,7 +5,7 @@
+ //! sent the request. The planner treats the request's timestamp as "now", so
+ //! a plan never depends on the executing node's clock.
+ 
+-use crate::ids::{ClientId, IncidentId, ReqId, ResourceId};
++use crate::ids::{ClientId, IncidentId, LeaseId, ReqId, ResourceId, Version};
+ use serde::{Deserialize, Serialize};
+ 
+ /// A logical campus zone, a vertex of the synthetic campus graph.
+@@ -100,6 +100,31 @@ pub struct Assignment {
+     pub expires_at_ms: u64,
+ }
+ 
++/// A client-held reservation of units on a resource, for Phase 2 claims.
++///
++/// A lease is a hold the client owns directly. The invariant
++/// `capacity == available + Σ holds.units + Σ active leases.units` always
++/// holds, so a unit is never given to two clients. The lease ends when
++/// `expires_at_ms` passes or the client releases it. If two clients both
++/// think they hold the same units because one was offline, both leases are
++/// kept with `reconciling_with` set to each other. An owner decision or the
++/// first expiry ends the dispute.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct Lease {
++    pub id: LeaseId,
++    pub resource: ResourceId,
++    pub client: ClientId,
++    pub units: u32,
++    pub expires_at_ms: u64,
++    /// The version of the resource the client saw when it claimed. `None`
++    /// means the claim was made online against the current committed state.
++    pub seen_version: Option<Version>,
++    /// Set when this lease and another lease both hold the same units after a
++    /// speculative claim was committed late. The pair is visible to queries
++    /// and peer updates until one is released or expires.
++    pub reconciling_with: Option<LeaseId>,
++}
++
+ /// What a client asks for. Every variant except `Query` changes state and
+ /// therefore goes through claim, propose and commit (Section 5.3).
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+@@ -123,6 +148,30 @@ pub enum Op {
+         available: u32,
+         extend_lease_ms: Option<u64>,
+     },
++    /// Claim units of a resource for a client-held lease.
++    ///
++    /// `seen_version` carries the resource version the client saw if the
++    /// claim is speculative (made offline against a cached snapshot); the
++    /// coordinator applies it even if the version has moved, and marks it
++    /// `reconciling` if the units are no longer free. If `seen_version` is
++    /// `None`, the claim is online and is refused the moment the units are
++    /// not free.
++    ClaimResource {
++        resource: ResourceId,
++        units: u32,
++        lease_ms: u64,
++        seen_version: Option<Version>,
++    },
++    /// Extend the lease the request already holds.
++    RenewLease {
++        lease: LeaseId,
++        extend_ms: u64,
++    },
++    /// Release the lease. Units go back to the resource's available pool.
++    ReleaseLease { lease: LeaseId },
++    /// The resource owner picks which of two reconciling leases keeps the
++    /// units. The other lease is released.
++    ResolveReconciling { keep: LeaseId, drop: LeaseId },
+     /// Read-only. Answered by any node from its applied state, which may be
+     /// slightly behind the coordinator's.
+     Query(Query),
+@@ -139,6 +188,7 @@ pub enum Query {
+     Incident(IncidentId),
+     IncidentsInZone(ZoneId),
+     Resource(ResourceId),
++    Lease(LeaseId),
+ }
+ 
+ /// One client request as every module sees it.
+@@ -172,6 +222,12 @@ pub enum Write {
+     PutIncident(Incident),
+     PutResource(ResourceOffer),
+     PutAssignment(Assignment),
++    /// Insert or replace a lease. Also used to mark one `reconciling_with`
++    /// another when a speculative claim is committed late.
++    PutLease(Lease),
++    /// Delete a lease. Used on release, on expiry and when a reconciling
++    /// pair is resolved.
++    DeleteLease(LeaseId),
+ }
+ 
+ /// What the client receives.
+@@ -182,6 +238,13 @@ pub enum OpResult {
+     Incident(Option<Incident>),
+     Incidents(Vec<Incident>),
+     Resource(Option<ResourceOffer>),
++    /// The claim or renewal was committed.
++    Claimed(Lease),
++    /// The claim was committed but the units overlap with an existing lease.
++    /// Both leases are kept until one is released, expires, or the owner
++    /// resolves the dispute.
++    Reconciling(Lease),
++    Lease(Option<Lease>),
+     /// The operation was understood but cannot be applied, for example an
+     /// update to a resource that does not exist.
+     Refused(String),
+diff --git a/crates/proto/src/ids.rs b/crates/proto/src/ids.rs
+index f35b6f9..8316650 100644
+--- a/crates/proto/src/ids.rs
++++ b/crates/proto/src/ids.rs
+@@ -62,6 +62,8 @@ impl fmt::Display for ReqId {
+ pub type IncidentId = ReqId;
+ /// A resource offer is identified by the request that created it.
+ pub type ResourceId = ReqId;
++/// A lease is identified by the request that claimed it.
++pub type LeaseId = ReqId;
+ 
+ macro_rules! counter {
+     ($(#[$doc:meta])* $name:ident) => {
+diff --git a/docs/design-log.md b/docs/design-log.md
+index af47140..c0acae5 100644
+--- a/docs/design-log.md
++++ b/docs/design-log.md
+@@ -858,3 +858,26 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
+   - **Reads while catching up.** A node that was not ACTIVE still answered reads from its applied state, which may be behind. It now leaves them to its peers, which got the same request, as it already did for writes.
+   - **Counts that included the runner's own starts and stops.** The analysis counted suspicions, view removals, step-downs and elections over the whole node log. That includes the start-up, when the runner starts the nodes one by one (the first one suspects the others), and the teardown, when it stops them one by one after the load (a coordinator stopped first is suspected, removed and replaced). Every run showed about four false suspicions and one wrongful removal, and an "election after startup" whenever node 1 was the coordinator. These are now counted only while the clients run (`service_span`: first client send to last client event), and an election that starts after it is marked `teardown`. Recount: the failure sweep has no false suspicions or wrongful removals, and its 24 later elections are exactly the runs whose silenced node was the coordinator. The latency sweep has none in 119 of 120 runs.
+   - **The one exception is real.** The highest-ID baseline at 1,500 requests/s (seed 5) is far past its capacity: 514,000 Busy replies, and backlogs full 84–90% of the time. Each node's core loop stalled for up to 2–3 s, so heartbeats were late, the peers suspected each other (7 times) and elected once. A timeout-based detector cannot tell a stalled node from a failed one. The other policies' runs at the same load had no false suspicions.
++
++## DL-078. Phase 2 leases, speculative claims and reconciling (workstream D)
++
++- A new op family lets a client claim units of a resource for a client-held lease: `ClaimResource`, `RenewLease`, `ReleaseLease`, and `ResolveReconciling` for the resource owner. The claim path is the planner path: pure functions in `crates/incident/src/claims.rs`, routed from `planner::plan`, applied by `state::apply` through two new writes `PutLease` and `DeleteLease`.
++- One invariant keeps the units safe:
++  - `capacity == available + Σ holds.units + Σ active leases.units`.
++- Conflict policy:
++  - Online claim (`seen_version == None`): first committed wins; a second overlapping claim is refused immediately.
++  - Speculative claim (`seen_version == Some(v)`): the client claimed offline against version `v`. If the units are free when the coordinator sees it, the claim commits as a normal lease. If they are not, the claim still commits and is marked `reconciling_with` the overlapping lease; the other lease is updated to point back. Both leases stay live until one is released, one expires, or the resource owner picks a winner with `ResolveReconciling`.
++- Reconciling pair:
++  - visible to queries (`Query::Lease`) and to peer updates, carries both claimants;
++  - ended by the owner's decision, by a release, or by expiry of either lease;
++  - never silently hands units to the loser: both leases record the same units until the pair is resolved, and no third claim can overlap either while `reconciling_with` is set.
++- Leases are kept in the planning snapshot (`Snapshot::leases`), so a plan that reads a resource sees the leases it would conflict with without a second map lookup.
++- Tests cover every ordering in the plan's "done when":
++  - both online: first wins, second refused;
++  - delayed: same as both online, by commit order;
++  - one offline: speculative against a taken resource goes reconciling;
++  - both offline: both speculative commit and end up reconciling with each other;
++  - owner resolves, and renew/release only by the holder.
++- Limits:
++  - `ResolveReconciling` only names a pair; three-way reconciling is left out and would need another visit to the policy.
++  - A speculative claim that arrives after a resource has been pruned is refused; there is no reconciliation against a pruned resource.

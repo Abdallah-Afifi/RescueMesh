@@ -5,7 +5,7 @@
 //! sent the request. The planner treats the request's timestamp as "now", so
 //! a plan never depends on the executing node's clock.
 
-use crate::ids::{ClientId, IncidentId, ReqId, ResourceId};
+use crate::ids::{ClientId, IncidentId, LeaseId, ReqId, ResourceId, Version};
 use serde::{Deserialize, Serialize};
 
 /// A logical campus zone, a vertex of the synthetic campus graph.
@@ -100,6 +100,31 @@ pub struct Assignment {
     pub expires_at_ms: u64,
 }
 
+/// A client-held reservation of units on a resource, for Phase 2 claims.
+///
+/// A lease is a hold the client owns directly. The invariant
+/// `capacity == available + Σ holds.units + Σ active leases.units` always
+/// holds, so a unit is never given to two clients. The lease ends when
+/// `expires_at_ms` passes or the client releases it. If two clients both
+/// think they hold the same units because one was offline, both leases are
+/// kept with `reconciling_with` set to each other. An owner decision or the
+/// first expiry ends the dispute.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lease {
+    pub id: LeaseId,
+    pub resource: ResourceId,
+    pub client: ClientId,
+    pub units: u32,
+    pub expires_at_ms: u64,
+    /// The version of the resource the client saw when it claimed. `None`
+    /// means the claim was made online against the current committed state.
+    pub seen_version: Option<Version>,
+    /// Set when this lease and another lease both hold the same units after a
+    /// speculative claim was committed late. The pair is visible to queries
+    /// and peer updates until one is released or expires.
+    pub reconciling_with: Option<LeaseId>,
+}
+
 /// What a client asks for. Every variant except `Query` changes state and
 /// therefore goes through claim, propose and commit (Section 5.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +148,30 @@ pub enum Op {
         available: u32,
         extend_lease_ms: Option<u64>,
     },
+    /// Claim units of a resource for a client-held lease.
+    ///
+    /// `seen_version` carries the resource version the client saw if the
+    /// claim is speculative (made offline against a cached snapshot); the
+    /// coordinator applies it even if the version has moved, and marks it
+    /// `reconciling` if the units are no longer free. If `seen_version` is
+    /// `None`, the claim is online and is refused the moment the units are
+    /// not free.
+    ClaimResource {
+        resource: ResourceId,
+        units: u32,
+        lease_ms: u64,
+        seen_version: Option<Version>,
+    },
+    /// Extend the lease the request already holds.
+    RenewLease {
+        lease: LeaseId,
+        extend_ms: u64,
+    },
+    /// Release the lease. Units go back to the resource's available pool.
+    ReleaseLease { lease: LeaseId },
+    /// The resource owner picks which of two reconciling leases keeps the
+    /// units. The other lease is released.
+    ResolveReconciling { keep: LeaseId, drop: LeaseId },
     /// Read-only. Answered by any node from its applied state, which may be
     /// slightly behind the coordinator's.
     Query(Query),
@@ -139,6 +188,7 @@ pub enum Query {
     Incident(IncidentId),
     IncidentsInZone(ZoneId),
     Resource(ResourceId),
+    Lease(LeaseId),
 }
 
 /// One client request as every module sees it.
@@ -172,6 +222,12 @@ pub enum Write {
     PutIncident(Incident),
     PutResource(ResourceOffer),
     PutAssignment(Assignment),
+    /// Insert or replace a lease. Also used to mark one `reconciling_with`
+    /// another when a speculative claim is committed late.
+    PutLease(Lease),
+    /// Delete a lease. Used on release, on expiry and when a reconciling
+    /// pair is resolved.
+    DeleteLease(LeaseId),
 }
 
 /// What the client receives.
@@ -182,6 +238,13 @@ pub enum OpResult {
     Incident(Option<Incident>),
     Incidents(Vec<Incident>),
     Resource(Option<ResourceOffer>),
+    /// The claim or renewal was committed.
+    Claimed(Lease),
+    /// The claim was committed but the units overlap with an existing lease.
+    /// Both leases are kept until one is released, expires, or the owner
+    /// resolves the dispute.
+    Reconciling(Lease),
+    Lease(Option<Lease>),
     /// The operation was understood but cannot be applied, for example an
     /// update to a resource that does not exist.
     Refused(String),

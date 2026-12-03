@@ -86,6 +86,7 @@ impl Node {
                 Write::PutIncident(i) => Some(i.id),
                 Write::PutResource(r) => Some(r.id),
                 Write::PutAssignment(_) => None,
+                Write::PutLease(_) | Write::DeleteLease(_) => None,
             };
             if let Some(id) = id {
                 self.versions.insert(id, Version(self.seq));
@@ -244,6 +245,7 @@ fn a_report_writes_only_its_own_incident_and_resource() {
             Write::PutIncident(i) => assert_eq!(i.id, new),
             Write::PutResource(r) => assert_eq!(r.id, rid(2, 1)),
             Write::PutAssignment(a) => assert_eq!(a.incident, new),
+            Write::PutLease(_) | Write::DeleteLease(_) => {}
         }
     }
 }

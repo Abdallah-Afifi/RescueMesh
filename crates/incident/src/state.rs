@@ -190,6 +190,12 @@ impl StateMachine for State {
                         stamp = stamp.max(a.created_at_ms);
                         self.assignments.insert((a.incident, a.resource), a.clone());
                     }
+                    Write::PutLease(l) => {
+                        s.leases.insert(l.id, l.clone());
+                    }
+                    Write::DeleteLease(id) => {
+                        s.leases.remove(id);
+                    }
                 }
             }
             if stamp > 0 {
@@ -247,6 +253,9 @@ impl StateMachine for State {
                     .get(id)
                     .map(|(r, _)| release_expired(r.clone(), now)),
             ),
+            proto::Op::Query(Query::Lease(id)) => {
+                OpResult::Lease(self.snap.leases.get(id).cloned())
+            }
             _ => OpResult::Refused("not a query".into()),
         }
     }

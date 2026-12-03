@@ -107,6 +107,11 @@ pub fn plan(snap: &Snapshot, job: &PlanJob, max_replans: u32) -> PlanOutput {
             }
         },
         Op::Query(_) => refused("queries are not planned"),
+        // Phase 2 lease ops are not handled by the dev stub planner.
+        Op::ClaimResource { .. }
+        | Op::RenewLease { .. }
+        | Op::ReleaseLease { .. }
+        | Op::ResolveReconciling { .. } => refused("lease ops not supported by dev planner"),
     }
 }
 

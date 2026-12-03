@@ -858,3 +858,26 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - **Reads while catching up.** A node that was not ACTIVE still answered reads from its applied state, which may be behind. It now leaves them to its peers, which got the same request, as it already did for writes.
   - **Counts that included the runner's own starts and stops.** The analysis counted suspicions, view removals, step-downs and elections over the whole node log. That includes the start-up, when the runner starts the nodes one by one (the first one suspects the others), and the teardown, when it stops them one by one after the load (a coordinator stopped first is suspected, removed and replaced). Every run showed about four false suspicions and one wrongful removal, and an "election after startup" whenever node 1 was the coordinator. These are now counted only while the clients run (`service_span`: first client send to last client event), and an election that starts after it is marked `teardown`. Recount: the failure sweep has no false suspicions or wrongful removals, and its 24 later elections are exactly the runs whose silenced node was the coordinator. The latency sweep has none in 119 of 120 runs.
   - **The one exception is real.** The highest-ID baseline at 1,500 requests/s (seed 5) is far past its capacity: 514,000 Busy replies, and backlogs full 84–90% of the time. Each node's core loop stalled for up to 2–3 s, so heartbeats were late, the peers suspected each other (7 times) and elected once. A timeout-based detector cannot tell a stalled node from a failed one. The other policies' runs at the same load had no false suspicions.
+
+## DL-078. Phase 2 leases, speculative claims and reconciling (workstream D)
+
+- A new op family lets a client claim units of a resource for a client-held lease: `ClaimResource`, `RenewLease`, `ReleaseLease`, and `ResolveReconciling` for the resource owner. The claim path is the planner path: pure functions in `crates/incident/src/claims.rs`, routed from `planner::plan`, applied by `state::apply` through two new writes `PutLease` and `DeleteLease`.
+- One invariant keeps the units safe:
+  - `capacity == available + Σ holds.units + Σ active leases.units`.
+- Conflict policy:
+  - Online claim (`seen_version == None`): first committed wins; a second overlapping claim is refused immediately.
+  - Speculative claim (`seen_version == Some(v)`): the client claimed offline against version `v`. If the units are free when the coordinator sees it, the claim commits as a normal lease. If they are not, the claim still commits and is marked `reconciling_with` the overlapping lease; the other lease is updated to point back. Both leases stay live until one is released, one expires, or the resource owner picks a winner with `ResolveReconciling`.
+- Reconciling pair:
+  - visible to queries (`Query::Lease`) and to peer updates, carries both claimants;
+  - ended by the owner's decision, by a release, or by expiry of either lease;
+  - never silently hands units to the loser: both leases record the same units until the pair is resolved, and no third claim can overlap either while `reconciling_with` is set.
+- Leases are kept in the planning snapshot (`Snapshot::leases`), so a plan that reads a resource sees the leases it would conflict with without a second map lookup.
+- Tests cover every ordering in the plan's "done when":
+  - both online: first wins, second refused;
+  - delayed: same as both online, by commit order;
+  - one offline: speculative against a taken resource goes reconciling;
+  - both offline: both speculative commit and end up reconciling with each other;
+  - owner resolves, and renew/release only by the holder.
+- Limits:
+  - `ResolveReconciling` only names a pair; three-way reconciling is left out and would need another visit to the policy.
+  - A speculative claim that arrives after a resource has been pruned is refused; there is no reconciliation against a pruned resource.

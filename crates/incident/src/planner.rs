@@ -1006,6 +1006,10 @@ impl Planner for IncidentPlanner {
                     result: OpResult::Accepted,
                 }
             }
+            Op::ClaimResource { .. } => crate::claims::claim_resource(snap, req, now),
+            Op::RenewLease { .. } => crate::claims::renew_lease(snap, req, now),
+            Op::ReleaseLease { .. } => crate::claims::release_lease(snap, req),
+            Op::ResolveReconciling { .. } => crate::claims::resolve_reconciling(snap, req),
             Op::Query(_) => refused("queries are answered from applied state"),
         }
     }

@@ -8,9 +8,9 @@
 //! | [`LoadSource`] | incident service (D)  | heartbeats (B), C       |
 //! | [`Transport`]  | runtime (B)           | A, C                    |
 
-use crate::domain::{Assignment, Incident, OpResult, Request, ResourceOffer, Write};
+use crate::domain::{Assignment, Incident, Lease, OpResult, Request, ResourceOffer, Write};
 use crate::entry::{Entry, View};
-use crate::ids::{IncidentId, NodeId, ResourceId, Seq, Version};
+use crate::ids::{IncidentId, LeaseId, NodeId, ResourceId, Seq, Version};
 use crate::msg::{ClientReq, LoadSample, NodeMsg};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -34,6 +34,9 @@ pub struct Snapshot {
     pub incidents: BTreeMap<IncidentId, (Incident, Version)>,
     pub resources: BTreeMap<ResourceId, (ResourceOffer, Version)>,
     pub assignments: BTreeMap<(IncidentId, ResourceId), Assignment>,
+    /// Active leases, keyed by lease id (Phase 2, DL-078). A lease ends when
+    /// released, when expired, or when a reconciling pair is resolved.
+    pub leases: BTreeMap<LeaseId, Lease>,
 }
 
 /// What the planner returns for one request.
