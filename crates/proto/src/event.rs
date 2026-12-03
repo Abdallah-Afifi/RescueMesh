@@ -101,6 +101,25 @@ pub enum EventKind {
     /// `threads`, `duty_permille`, `duration_ms` (0: until stopped), `on`;
     /// the artificial CPU load of the load-imbalance demo started or stopped
     LoadKnob,
+    /// Phase 2 client disconnected; `client` identifies the simulated user/process.
+    OfflineStart,
+    /// Phase 2 client reconnected.
+    OfflineEnd,
+    /// `replayed`, `committed_changes`, `peer_updates`, `obsolete_dropped`, `conflicts`, `reconciliation_delay_ms`, `final_cloud_seq`.
+    Reconciled,
+    /// Phase 2 workload event: `zone`, `capability`, optional `latency_us`.
+    DiscoveryQuery,
+    /// Phase 2 presence churn: `action` (register/leave/move), `zone`.
+    PresenceChange,
+    /// Phase 2 P2P event: `update_id`, `hop`, `duplicate`, `bytes`.
+    P2pSend,
+    P2pReceive,
+    P2pForward,
+    /// Pending peer update retained or dropped: `reason`, `count`.
+    PendingHeld,
+    PendingDropped,
+    /// Phase 2 conflict event: `conflict_type`, `resource_id`.
+    Conflict,
 }
 
 impl Event {

@@ -15,6 +15,7 @@ pub mod eventlog;
 pub mod hist;
 pub mod middleware;
 pub mod net;
+pub mod offline;
 pub mod rng;
 pub mod testkit;
 

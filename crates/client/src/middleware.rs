@@ -23,6 +23,7 @@
 
 use crate::eventlog::EventLog;
 use crate::net::{ClientNet, NetConfig, Registration};
+use crate::offline::OfflineManager;
 use crate::rng::{Rng, seed_from};
 use proto::codec::{self, CodecError};
 use proto::config::{ClientCfg, Config};
@@ -166,6 +167,7 @@ struct Inner {
     gave_up: AtomicU64,
     retries: AtomicU64,
     inflight: AtomicU32,
+    offline: Mutex<Option<Arc<OfflineManager>>>,
 }
 
 /// Counters for the sampler and the run summary.
@@ -213,6 +215,7 @@ impl Middleware {
             gave_up: AtomicU64::new(0),
             retries: AtomicU64::new(0),
             inflight: AtomicU32::new(0),
+            offline: Mutex::new(None),
         }))
     }
 
@@ -276,6 +279,25 @@ impl Middleware {
             }
             time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    /// Attach the durable Phase 2 offline manager. It is shared by all users
+    /// simulated inside this client process.
+    pub fn attach_offline_manager(&self, manager: Arc<OfflineManager>) {
+        *self.0.offline.lock().unwrap_or_else(|e| e.into_inner()) = Some(manager);
+    }
+
+    /// Toggle the process-wide offline switch. The peer transport must share
+    /// the same manager/switch when its Phase 2 adapter is integrated.
+    pub fn set_offline(&self, offline: bool) {
+        if let Some(manager) = self.0.offline.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            manager.set_offline(offline);
+        }
+    }
+
+    pub fn is_offline(&self) -> bool {
+        self.0.offline.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            .is_some_and(|manager| manager.is_offline())
     }
 
     pub fn shutdown(&self) {
@@ -366,6 +388,10 @@ pub enum SubmitError {
         last_error: Option<String>,
     },
     Encode(CodecError),
+    /// The request was durably queued while the process was disconnected.
+    QueuedOffline { req: ReqId },
+    /// Read-only operations are not queued; callers must use their local cache.
+    OfflineReadUnavailable { req: ReqId },
 }
 
 impl fmt::Display for SubmitError {
@@ -382,6 +408,8 @@ impl fmt::Display for SubmitError {
                 last_error.as_deref().unwrap_or("no reply")
             ),
             SubmitError::Encode(e) => write!(f, "cannot encode request: {e}"),
+            SubmitError::QueuedOffline { req } => write!(f, "request {req} was queued for replay after reconnect"),
+            SubmitError::OfflineReadUnavailable { req } => write!(f, "read request {req} cannot reach the cloud while offline; use the local cache"),
         }
     }
 }
@@ -445,6 +473,18 @@ impl Client {
             },
             started: scheduled.min(Instant::now()),
         };
+        if let Some(manager) = inner.offline.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if manager.is_offline() {
+                if !ctx.req.op.is_write() {
+                    return Err(SubmitError::OfflineReadUnavailable { req: id });
+                }
+                let payload = serde_json::to_value(&ctx.req.op)
+                    .map_err(|e| SubmitError::Encode(CodecError::Encode(e.to_string())))?;
+                manager.enqueue(id.to_string(), ctx.op, payload, false, 0, None)
+                    .map_err(|e| SubmitError::Encode(CodecError::Encode(e.to_string())))?;
+                return Err(SubmitError::QueuedOffline { req: id });
+            }
+        }
         inner.submitted.fetch_add(1, Ordering::Relaxed);
         inner.inflight.fetch_add(1, Ordering::Relaxed);
         let mut reg = inner.net.register(id);
@@ -477,6 +517,12 @@ impl Client {
                     .unwrap_or_else(|e| e.into_inner())
                     .complete(seq);
             }
+            // These variants are returned by the offline preflight above,
+            // before a request is registered or `drive` is called. Keep the
+            // arms explicit so this match remains exhaustive if SubmitError
+            // gains offline-specific variants.
+            Err(SubmitError::QueuedOffline { .. })
+            | Err(SubmitError::OfflineReadUnavailable { .. }) => {}
         }
         out
     }
