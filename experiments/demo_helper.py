@@ -161,6 +161,10 @@ def cmd_load(args):
         # With --presence the users also register in the directory (demo step 6);
         # registrations are spread over a 10 s warm-up.
         presence = (" --presence " + " ".join(rs.DEMO_PRESENCE_FLAGS)) if args.presence else ""
+        # With --offline S each worker process goes offline once, 5 s in, for S s
+        # (demo step 8, offline peer).
+        if args.offline:
+            presence += f" --offline-secs {args.offline:g} --offline-first-secs 5 --offline-every-secs 0"
         warmup = 10 if args.presence else 0
         pid = h.spawn("rm-loadgen", f"run --config {cfg} --machine {i} --mode open --rate {rate:g} "
                                     f"--processes {args.processes} --users {args.users} --warmup-secs {warmup} "
@@ -239,6 +243,84 @@ def cmd_watch(args):
         sys.stdout.flush()
         prev, prev_t = cur, now
     return 0
+
+
+def cmd_offline_watch(args):
+    """Narrates the offline episodes of the load tagged `args.tag` from its
+    event logs on the client machines (demo step 8): going offline, writes
+    queued and reads answered from the cache, coming back, conflicts, and the
+    reconciliation. Stops once every process that went offline is reconciled,
+    or after `--secs`."""
+    state, _, clients, _ = ctx(args)
+    folder = f"logs/{state['run_id']}-{args.tag}"
+    seen = {}
+    offline, reconciled = set(), set()
+    queued, reads, cached, shown = {}, {}, {}, {}
+    t0 = time.time()
+    last_tick = 0.0
+
+    def stamp():
+        return f"[{time.time() - t0:5.1f} s]"
+
+    while time.time() - t0 < args.secs:
+        for i, h in enumerate(clients, start=1):
+            # The worker logs only (not the frontend's), each tracked on its
+            # own, since they grow independently.
+            r = h.run(f'for f in {folder}/client{i}-[0-9]*.jsonl; do [ -f "$f" ] && echo "@@ $f" && cat "$f"; done',
+                      check=False, timeout=20)
+            files: dict[str, list[str]] = {}
+            current = None
+            for line in r.stdout.splitlines():
+                if line.startswith("@@ "):
+                    current = files.setdefault(line[3:], [])
+                elif current is not None:
+                    current.append(line)
+            new_lines = []
+            for f, lines in files.items():
+                new_lines += lines[seen.get(f, 0):]
+                seen[f] = len(lines)
+            for line in new_lines:
+                try:
+                    e = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                k, who = e.get("kind"), e.get("process", f"client{i}")
+                if k == "offline_start":
+                    offline.add(who)
+                    print(f"{stamp()} {who}: link DOWN, nothing reaches the cloud now")
+                elif k == "offline_queued" and "error" not in e:
+                    queued[who] = queued.get(who, 0) + 1
+                elif k == "offline_read":
+                    reads[who] = reads.get(who, 0) + 1
+                    cached[who] = cached.get(who, 0) + bool(e.get("cached"))
+                elif k == "offline_end":
+                    print(f"{stamp()} {who}: link UP after {e.get('offline_ms', 0) / 1000:.1f} s, "
+                          f"{e.get('queued', 0)} writes to replay; catching up first")
+                elif k == "conflict":
+                    shown[who] = shown.get(who, 0) + 1
+                    if shown[who] > 3:
+                        continue
+                    print(f"{stamp()} {who}: conflict {e.get('conflict_type')} on {e.get('req')}"
+                          + (f" (resource {e['resource']})" if e.get("resource") else "")
+                          + (f": {e['reason']}" if e.get("reason") else ""))
+                elif k == "reconciled":
+                    if shown.get(who, 0) > 3:
+                        print(f"{stamp()} {who}: ... and {shown[who] - 3} more conflicts")
+                    reconciled.add(who)
+                    print(f"{stamp()} {who}: RECONCILED in {e.get('delay_ms')} ms: "
+                          f"{e.get('fetched')} committed changes fetched, {e.get('replayed')} writes replayed "
+                          f"under their original ids, {e.get('obsolete_dropped')} obsolete, "
+                          f"{e.get('concurrent_updates')} concurrent updates, "
+                          f"{e.get('refused_on_replay')} refused on replay; online again")
+        if time.time() - last_tick >= 3 and any(w in offline and w not in reconciled for w in queued):
+            last_tick = time.time()
+            for w in sorted(offline - reconciled):
+                print(f"{stamp()} {w}: offline, {queued.get(w, 0)} writes queued so far, "
+                      f"{cached.get(w, 0)} of {reads.get(w, 0)} reads answered from its cache")
+        if offline and offline <= reconciled:
+            return 0
+        time.sleep(0.5)
+    return 0 if offline <= reconciled else 1
 
 
 def cmd_status(args):
@@ -412,6 +494,11 @@ def main(argv=None) -> int:
     p.add_argument("--users", type=int, default=50)
     p.add_argument("--tag")
     p.add_argument("--presence", action="store_true", help="the users also register in the directory")
+    p.add_argument("--offline", type=float, default=0,
+                   help="each process goes offline once, 5 s in, for this many seconds (demo step 8)")
+    p = sub.add_parser("offline-watch")
+    p.add_argument("--tag", default="offline")
+    p.add_argument("--secs", type=float, default=40)
     p = sub.add_parser("watch")
     p.add_argument("--secs", type=float, default=15)
     p.add_argument("--mark", type=mark_arg)
@@ -431,7 +518,7 @@ def main(argv=None) -> int:
         sys.exit("ssh is needed for the six-machine demo")
     return {"setup": cmd_setup, "attach": cmd_attach, "load": cmd_load, "watch": cmd_watch, "status": cmd_status, "ctl": cmd_ctl,
             "coordinator": cmd_coordinator, "silenced": cmd_silenced, "recovery": cmd_recovery,
-            "preflight": cmd_preflight, "stop": cmd_stop}[args.cmd](args)
+            "preflight": cmd_preflight, "stop": cmd_stop, "offline-watch": cmd_offline_watch}[args.cmd](args)
 
 
 def _term(*_):

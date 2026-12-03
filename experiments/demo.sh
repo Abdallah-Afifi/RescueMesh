@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Live demo of the four Phase 1 cloud scenarios (plus automatic injection) and
-# the Phase 2 peer-discovery scenario (step 6).
+# the Phase 2 scenarios peer discovery (step 6) and offline peer (step 8).
 #
 #   experiments/demo.sh --local                 # three nodes on this machine
 #   experiments/demo.sh                         # the six machines (experiments/machines.toml,
@@ -24,6 +24,7 @@
 #   --silence-ms MS       length of the silence (default 15000, at most 20000)
 #   --skip-auto           skip step 5 (automatic fault injection by the cloud)
 #   --skip-discovery      skip step 6 (peer discovery: users in the replicated directory)
+#   --skip-offline        skip step 8 (offline peer: outbox, catch-up, replay, conflicts)
 #   --preflight / --no-preflight
 #                         check commit, binaries, clocks and ports on all hosts first
 #                         (default: on for the six machines, off with --local)
@@ -42,7 +43,7 @@ set -u
 cd "$(dirname "$0")/.."
 PYTHON=${PYTHON:-python3}
 LOCAL=0; ATTACH=0; MACHINES=experiments/machines.toml; CONFIG=""; PAUSE=0; RATE=150; BURST_X=4; TOP_K=""
-KNOB_NODE=2; KNOB_THREADS=16; SILENCE=coordinator; SILENCE_MS=15000; AUTO=1; DISCOVERY=1; KEEP=0; PREFLIGHT=""
+KNOB_NODE=2; KNOB_THREADS=16; SILENCE=coordinator; SILENCE_MS=15000; AUTO=1; DISCOVERY=1; OFFLINE=1; KEEP=0; PREFLIGHT=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -60,6 +61,7 @@ while [ $# -gt 0 ]; do
     --silence-ms) SILENCE_MS=$2; shift ;;
     --skip-auto) AUTO=0 ;;
     --skip-discovery) DISCOVERY=0 ;;
+    --skip-offline) OFFLINE=0 ;;
     --preflight) PREFLIGHT=1 ;;
     --no-preflight) PREFLIGHT=0 ;;
     --keep) KEEP=1 ;;
@@ -277,6 +279,27 @@ capability, asked of every node; then a hash of each node's whole directory."
   say "the whole directory on each node: same hash at the same log position
    (under churn: at the latest checkpoint all three recorded, every 1,024 entries)"
   h ctl directory
+fi
+
+# ------------------------------------------------------------------ 8 (Phase 2)
+if [ $OFFLINE = 1 ]; then
+  banner "8. Offline peer" \
+"One more client process joins and, 5 s later, loses its link for 15 s while
+the others keep writing. Offline, its writes join a local outbox under their
+own request ids, and its reads are answered from its cache. Back online, it
+catches up on what changed, reports any update that crossed one made in the
+cloud meanwhile, replays its outbox in order (the cloud's request table makes
+a replay harmless if a write had already arrived), and catches up again."
+  if [ $ATTACH = 1 ]; then
+    say "in the lab without ssh, restart client role 1 with
+   python3 experiments/lab_run.py demo --role client1 --config $CONFIG --offline 15
+   (its processes go offline 20 s later, for 15 s), then on that machine:
+   python3 analysis/phase2_offline.py logs/<the demo run> --out /tmp/offline"
+    pause
+  else
+    h load --rate 10 --processes 1 --users 20 --tag offline --offline 15
+    h offline-watch --tag offline --secs 45
+  fi
 fi
 
 banner "Done" "Event logs of this demo are under logs/demo-*/ on every machine;

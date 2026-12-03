@@ -521,6 +521,10 @@ def cmd_demo(args) -> int:
             argv[argv.index("--users") + 1] = "500"
             argv[argv.index("--warmup-secs") + 1] = "10"
             argv += ["--presence", *rs.DEMO_PRESENCE_FLAGS]
+        if args.offline:
+            # Demo step 8: each worker process goes offline once, 20 s in.
+            argv += ["--offline-secs", f"{args.offline:g}", "--offline-first-secs", "20",
+                     "--offline-every-secs", "0"]
     print(f"{args.role}: {' '.join(argv[1:])}   (Ctrl-C to stop)")
 
     def interrupt(*_):
@@ -570,6 +574,8 @@ def main(argv=None) -> int:
     common(p, sweeps=False)
     p.add_argument("--rate", type=float, default=50, help="client roles: requests/s from this machine")
     p.add_argument("--auto-inject", action="store_true", help="cloud roles: automatic fault injection on")
+    p.add_argument("--offline", type=float, default=0,
+                   help="client roles: each process goes offline once, 20 s in, for this many seconds (demo step 8)")
     p.add_argument("--presence", action="store_true",
                    help="client roles: 1,000 users register in the directory (demo step 6, peer discovery)")
     p.add_argument("--force", action="store_true")
