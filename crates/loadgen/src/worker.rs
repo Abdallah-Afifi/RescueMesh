@@ -85,7 +85,9 @@ impl Run {
 }
 
 struct User {
-    client: Client,
+    /// Shared with the user's presence, so both draw request numbers from
+    /// one sequence.
+    client: Arc<Client>,
     ops: Mutex<UserGen>,
 }
 
@@ -279,11 +281,29 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
                 user: u,
             };
             Arc::new(User {
-                client: mw.client(id),
+                client: Arc::new(mw.client(id)),
                 ops: Mutex::new(UserGen::new(params.seed, id, cfg.planner.zones, mix)),
             })
         })
         .collect();
+    // Phase 2: each user's registration in the directory (DL-084).
+    let presences: Vec<_> = if params.presence {
+        let endpoint = crate::presence::endpoint_for(machine, process);
+        users
+            .iter()
+            .map(|u| {
+                let info = crate::presence::info_for(
+                    params.seed,
+                    u.client.id(),
+                    cfg.planner.zones,
+                    &endpoint,
+                );
+                crate::presence::presence(u.client.clone(), info, &cfg.presence, log.clone())
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let sampler = tokio::spawn(sample_loop(log.clone(), mw.clone(), run.clone()));
     {
@@ -313,6 +333,46 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
                 run.end_gen.store(true, Ordering::Relaxed);
             }
         })
+    };
+
+    let presence_tasks: Vec<_> = {
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let (run, stop) = (run.clone(), stop.clone());
+            tokio::spawn(async move {
+                while !run.end_gen.load(Ordering::Relaxed) {
+                    time::sleep(Duration::from_millis(50)).await;
+                }
+                stop.store(true, Ordering::Relaxed);
+            });
+        }
+        let load = crate::presence::PresenceLoad {
+            move_every_secs: params.move_every_secs,
+            discover_every_secs: params.discover_every_secs,
+            // Spread registrations over the warm-up (at most one refresh
+            // interval), so they are done before the measured window.
+            spread_ms: (params.warmup_secs * 1_000).min(cfg.presence.refresh_ms),
+            zones: cfg.planner.zones,
+        };
+        presences
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let rng = Rng::new(seed_from(&[
+                    params.seed,
+                    u64::from(machine),
+                    u64::from(process),
+                    i as u64,
+                    0x9E5E17,
+                ]));
+                tokio::spawn(crate::presence::run_user(
+                    p.clone(),
+                    load,
+                    stop.clone(),
+                    rng,
+                ))
+            })
+            .collect()
     };
 
     let drain = Duration::from_secs(params.drain_secs);
@@ -382,6 +442,11 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
         }
     }
 
+    // The users leave the directory; wait for that within the drain period.
+    let leave_by = Instant::now() + drain;
+    for t in presence_tasks {
+        let _ = time::timeout_at(leave_by, t).await;
+    }
     phases.abort();
     sampler.abort();
     let net = mw.net().stats();

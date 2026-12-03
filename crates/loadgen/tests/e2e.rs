@@ -19,6 +19,9 @@ fn params(mode: Mode) -> LoadParams {
         seed: 3,
         mix: "report=50,offer=30,update=15,query=5".into(),
         max_inflight: 1000,
+        presence: false,
+        move_every_secs: 0.0,
+        discover_every_secs: 0.0,
     }
 }
 

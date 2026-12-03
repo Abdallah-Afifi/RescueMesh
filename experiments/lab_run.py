@@ -328,10 +328,7 @@ def run_slot(slot: dict, role: str, stop: threading.Event):
         else:
             m = role[-1]
             lg = plan["lg"]
-            flags = []
-            for k in rs.LOADGEN_FLAGS:
-                if k in lg:
-                    flags += [f"--{k.replace('_', '-')}", str(lg[k])]
+            flags = rs.loadgen_flags(lg)
             argv = [binary("rm-loadgen"), "run", "--config", cfg_path, "--machine", m,
                     "--start-at-ms", str(int(slot["load_at"] * 1000)), "--seed", str(slot["seed"]),
                     "--duration-secs", str(plan["duration"]), "--warmup-secs", str(plan["warmup"]),

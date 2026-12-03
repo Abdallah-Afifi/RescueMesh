@@ -7,6 +7,7 @@
 
 pub mod frontend;
 pub mod params;
+pub mod presence;
 pub mod sampler;
 pub mod summary;
 pub mod worker;

@@ -17,6 +17,8 @@ path = "src/bin/stub.rs"
 [dependencies]
 proto.workspace = true
 client.workspace = true
+# The presence workload checks endpoint lengths against the directory's limit.
+directory.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
