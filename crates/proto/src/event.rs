@@ -101,7 +101,6 @@ pub enum EventKind {
     /// `threads`, `duty_permille`, `duration_ms` (0: until stopped), `on`;
     /// the artificial CPU load of the load-imbalance demo started or stopped
     LoadKnob,
-
     // Discovery and presence (Phase 2)
     /// On a node, for every applied presence write: `user`, `op`
     /// (register / refresh / move / deregister), `outcome` (see
@@ -116,6 +115,31 @@ pub enum EventKind {
     /// On a client: `filter`, `results`, `matched`, `cached`, `latency_us`,
     /// `applied` (the seq the answer reflects; absent when cached)
     DiscoveryQuery,
+
+    // Offline operation (Phase 2, workstream E)
+    /// A client process went offline; `client` identifies it.
+    OfflineStart,
+    /// The client process came back online.
+    OfflineEnd,
+    /// Reconnection finished: `replayed`, `committed_changes`,
+    /// `peer_updates`, `obsolete_dropped`, `conflicts`,
+    /// `reconciliation_delay_ms`, `final_cloud_seq`.
+    Reconciled,
+
+    // Peer layer and claims (Phase 2, workstreams B and D): the event schema
+    // of the plan's Section 3, not emitted until those are merged.
+    /// `update_id`, `hop`, `bytes`.
+    P2pSend,
+    /// `update_id`, `hop`, `duplicate`, `bytes`.
+    P2pReceive,
+    /// `update_id`, `hop`.
+    P2pForward,
+    /// A pending update for an offline peer was kept: `count`.
+    PendingHeld,
+    /// A pending update was dropped: `reason` (obsolete, limit), `count`.
+    PendingDropped,
+    /// `conflict_type`, `resource_id`.
+    Conflict,
 }
 
 impl Event {

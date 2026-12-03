@@ -141,6 +141,12 @@ async fn issue(
             eprintln!("cannot encode request: {e}");
             run.bump(measuring, Field::GaveUp, 1);
         }
+        // Offline outcomes are deliberately not counted as successful or
+        // gave-up cloud requests. A queued write is persisted for replay, and
+        // an unavailable read is a separate offline outcome; both remain
+        // outside the online completion counters rather than being mislabeled.
+        Err(SubmitError::QueuedOffline { .. })
+        | Err(SubmitError::OfflineReadUnavailable { .. }) => {}
     }
 }
 

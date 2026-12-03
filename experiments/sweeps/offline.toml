@@ -1,0 +1,36 @@
+# Phase 2 offline sweep design. This is an input matrix for the Phase 2
+# loadgen extension; the Phase 1 runner does not yet interpret [phase2].
+# Do not pass this file to run_sweep.py until the shared Phase 2 workload
+# options have been merged into rm-loadgen and the runner.
+name = "offline"
+base_config = "config/cluster.toml"
+seeds = [1, 2, 3, 4, 5]
+warmup_secs = 10
+duration_secs = 120
+drain_secs = 30
+settle_secs = 5
+x_name = "offline duration and update rate"
+
+[loadgen]
+processes = 2
+users = 100
+mode = "open"
+rate = 300
+mix = "report=60,offer=20,update=15,query=5"
+
+[phase2]
+offline_durations_secs = [5, 15, 30, 60]
+updates_while_offline_per_sec = [1, 5, 10]
+pending_retention_limit = 1000
+zone_count = 8
+presence_churn_per_sec = 10
+discovery_queries_per_sec = 20
+p2p_subscribers_per_zone = 20
+conflict_rate_per_sec = 1
+seeded = true
+
+[[run]]
+label = "offline-duration-update-rate-matrix"
+series = "offline"
+x_name = "offline duration and update rate"
+config = {}
