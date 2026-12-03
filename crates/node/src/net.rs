@@ -121,6 +121,9 @@ pub enum Input {
 
 pub enum OpCmd {
     Status(Sender<String>),
+    /// The directory's digest at this node's applied position, for checking
+    /// that the three copies agree (`rm-ctl directory`, DL-083).
+    Directory(Sender<String>),
     Silence {
         target: SilenceTarget,
         duration_ms: u64,
@@ -623,7 +626,7 @@ impl Net {
         lock(&self.clients.conns).remove(&id);
     }
 
-    /// Operator commands, one per line (`rm-ctl`): `status`,
+    /// Operator commands, one per line (`rm-ctl`): `status`, `directory`,
     /// `silence <1|2|3|coordinator|rank1> <duration_ms>`, or
     /// `load <threads> <duty_permille> <duration_ms>` (the load knob of this
     /// node; 0 threads stops it, 0 ms means until stopped). Answered even
@@ -647,6 +650,7 @@ impl Net {
         let words: Vec<&str> = line.split_whitespace().collect();
         let cmd = match words.as_slice() {
             ["status"] => OpCmd::Status(tx),
+            ["directory"] => OpCmd::Directory(tx),
             ["silence", target, ms] => {
                 let Some(target) = parse_target(target) else {
                     return format!("error: unknown target {target:?}");

@@ -28,5 +28,7 @@ pub mod node;
 pub mod table;
 
 pub use agent::{Agent, DiscoveryCache};
-pub use node::{Change, DirCfg, PresenceState, Sink, WithPresence, plan_presence};
+pub use node::{
+    Change, DIGEST_EVERY, DIGESTS_KEPT, DirCfg, PresenceState, Sink, WithPresence, plan_presence,
+};
 pub use table::{Applied, Directory, Outcome, Pruned};

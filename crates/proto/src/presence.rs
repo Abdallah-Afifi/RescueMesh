@@ -163,5 +163,11 @@ pub enum PresenceAnswer {
         online: u32,
         /// FNV-1a over every stored record in `ClientId` order.
         hash: u64,
+        /// The same hash taken at fixed log positions, oldest first
+        /// (`directory::DIGEST_EVERY`). Every node takes it at the same
+        /// positions, so under load, when the three nodes are rarely at the
+        /// same applied position at once, they can still be compared at the
+        /// latest position they all have (`rm-ctl directory`, DL-083).
+        checkpoints: Vec<(Seq, u64)>,
     },
 }

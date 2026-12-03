@@ -284,6 +284,10 @@ impl Core {
                 let _ = reply.send(self.status_line());
                 return;
             }
+            Input::Operator(OpCmd::Directory(reply)) => {
+                let _ = reply.send(self.directory_line());
+                return;
+            }
             Input::Operator(OpCmd::Silence {
                 target,
                 duration_ms,
@@ -502,6 +506,59 @@ impl Core {
                 .field("claim_timeout_ms", self.task.selector().claim_timeout_ms())
                 .field("silenced", self.net.is_silenced()),
         );
+    }
+
+    /// The directory digest as one line of JSON (`rm-ctl directory`).
+    /// Answered from applied state even while this node catches up, so the
+    /// demo can watch a rejoining node converge; `status` says whether it
+    /// is ACTIVE. The hash covers every stored record and does not depend
+    /// on the time; `online` is counted at this machine's wall clock.
+    fn directory_line(&self) -> String {
+        let wall_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let req = proto::Request {
+            id: proto::ReqId {
+                client: proto::ClientId {
+                    machine: 0,
+                    process: 0,
+                    user: 0,
+                },
+                incarnation: 0,
+                seq: 0,
+            },
+            sent_at_ms: wall_ms,
+            op: proto::Op::Query(proto::Query::Presence(proto::PresenceQuery::Digest)),
+        };
+        let c = self.task.core();
+        match self.task.query(&req) {
+            proto::OpResult::Presence(proto::PresenceAnswer::Digest {
+                applied,
+                records,
+                online,
+                hash,
+                checkpoints,
+            }) => format!(
+                concat!(
+                    "{{\"node\":{},\"status\":\"{:?}\",\"silenced\":{},",
+                    "\"applied\":{},\"records\":{},\"online\":{},\"hash\":\"{:016x}\",",
+                    "\"checkpoints\":[{}]}}"
+                ),
+                self.id.0,
+                c.status(),
+                c.is_silenced(),
+                applied.0,
+                records,
+                online,
+                hash,
+                checkpoints
+                    .iter()
+                    .map(|(s, h)| format!("[{},\"{h:016x}\"]", s.0))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
+            other => format!("error: this node keeps no directory ({other:?})"),
+        }
     }
 
     /// One line of JSON, written by hand so it needs no serde types.

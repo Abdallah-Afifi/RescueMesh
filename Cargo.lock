@@ -157,6 +157,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "proto",
+ "serde_json",
 ]
 
 [[package]]
@@ -271,6 +272,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "client",
+ "directory",
  "proto",
  "serde",
  "serde_json",

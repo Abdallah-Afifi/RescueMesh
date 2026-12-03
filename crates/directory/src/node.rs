@@ -15,10 +15,19 @@ use proto::{
     PresenceQuery, PresenceWrite, Query, Request, ResourceId, Seq, Snapshot, StateMachine, Version,
     Write,
 };
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 /// Longest endpoint address accepted, in bytes.
 pub const MAX_ENDPOINT_LEN: usize = 128;
+
+/// The directory's hash is recorded at every entry whose `seq` is a
+/// multiple of this, after that entry's prune, so every node records it at
+/// the same positions (DL-083). Costs one pass over the directory per
+/// 1,024 entries.
+pub const DIGEST_EVERY: u64 = 1_024;
+/// Recorded hashes kept: the last 16, about 16,000 entries of history.
+pub const DIGESTS_KEPT: usize = 16;
 
 /// What the directory needs from the configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +172,9 @@ pub struct PresenceState<S> {
     dir: Directory,
     max_answer: u32,
     sink: Option<Sink>,
+    /// `(seq, hash)` at the last [`DIGESTS_KEPT`] multiples of
+    /// [`DIGEST_EVERY`].
+    checkpoints: VecDeque<(Seq, u64)>,
 }
 
 impl<S: StateMachine> PresenceState<S> {
@@ -172,6 +184,7 @@ impl<S: StateMachine> PresenceState<S> {
             dir: Directory::new(),
             max_answer: cfg.presence.max_answer,
             sink: None,
+            checkpoints: VecDeque::new(),
         }
     }
 
@@ -214,6 +227,7 @@ impl<S: StateMachine> PresenceState<S> {
                     records,
                     online,
                     hash,
+                    checkpoints: self.checkpoints.iter().copied().collect(),
                 }
             }
         }
@@ -241,6 +255,14 @@ impl<S: StateMachine> StateMachine for PresenceState<S> {
                 seq: entry.seq,
                 pruned,
             });
+        }
+        if entry.seq.0 != 0 && entry.seq.0.is_multiple_of(DIGEST_EVERY) {
+            // The hash does not depend on the time; `online` is not kept.
+            let (_, _, hash) = self.dir.digest(0);
+            if self.checkpoints.len() == DIGESTS_KEPT {
+                self.checkpoints.pop_front();
+            }
+            self.checkpoints.push_back((entry.seq, hash));
         }
     }
 
