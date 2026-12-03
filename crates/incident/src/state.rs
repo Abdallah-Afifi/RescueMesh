@@ -18,11 +18,18 @@
 //! must not bring pruned items back, so apply ignores writes of anything
 //! that expired by the last prune's cut. Every node therefore holds the same
 //! state after the same entries, with no local clock involved.
+//!
+//! A change index records, per zone, the log position of each item's last
+//! write, so a client back from being offline can ask for only what changed
+//! in its zones since the position it last saw ([`Query::ChangesSince`],
+//! design log DL-082). Each live item has exactly one place in it, so it
+//! grows with the state, not with the log.
 
 use crate::planner::{expiry, release_expired};
 use proto::{
-    Assignment, Entry, EntryKind, Incident, IncidentId, IncidentStatus, OpResult, Query, Request,
-    ResourceId, Seq, Snapshot, StateMachine, Version, Write, ZoneId,
+    Assignment, Changes, ChangesSince, Entry, EntryKind, Incident, IncidentId, IncidentStatus,
+    MAX_CHANGE_ITEMS, MAX_CHANGE_ZONES, OpResult, Query, Request, ResourceId, Seq, Snapshot,
+    StateMachine, Version, Write, ZoneId,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -41,6 +48,62 @@ pub const PRUNE_EVERY: u64 = 1_024;
 /// `CLOCK_SLACK_MS`, where 255 entries lagged 13 s and held back every
 /// hold's release by about that much.
 pub const CLOCK_WINDOW: usize = 31;
+
+/// An item a catch-up read can return.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Item {
+    Incident(IncidentId),
+    Resource(ResourceId),
+    Assignment(IncidentId, ResourceId),
+}
+
+/// Where each live item was last written, by zone and log position, for
+/// [`Query::ChangesSince`]. Assignments belong to their incident's zone.
+#[derive(Debug, Default)]
+struct ChangeIndex {
+    by_zone: BTreeMap<ZoneId, BTreeMap<Seq, BTreeSet<Item>>>,
+    last: BTreeMap<Item, (ZoneId, Seq)>,
+}
+
+impl ChangeIndex {
+    fn unlink(&mut self, zone: ZoneId, seq: Seq, item: Item) {
+        if let Some(at) = self.by_zone.get_mut(&zone) {
+            if let Some(items) = at.get_mut(&seq) {
+                items.remove(&item);
+                if items.is_empty() {
+                    at.remove(&seq);
+                }
+            }
+            if at.is_empty() {
+                self.by_zone.remove(&zone);
+            }
+        }
+    }
+
+    /// `item` was written at `seq`: it moves to that position.
+    fn record(&mut self, item: Item, zone: ZoneId, seq: Seq) {
+        if let Some((z, s)) = self.last.insert(item, (zone, seq)) {
+            self.unlink(z, s, item);
+        }
+        self.by_zone
+            .entry(zone)
+            .or_default()
+            .entry(seq)
+            .or_default()
+            .insert(item);
+    }
+
+    /// `item` was pruned.
+    fn forget(&mut self, item: Item) {
+        if let Some((z, s)) = self.last.remove(&item) {
+            self.unlink(z, s, item);
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.last.len()
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct State {
@@ -62,6 +125,8 @@ pub struct State {
     /// that changed it: entries without writes leave the snapshot alone, so
     /// they never force a copy while planning jobs hold it.
     applied: Seq,
+    /// Each live item's last write, for catch-up reads.
+    changes: ChangeIndex,
 }
 
 /// `i` as seen at `now`: `Expired` once its TTL has run out, unless it was
@@ -105,6 +170,92 @@ impl State {
         &self.assignments
     }
 
+    /// Items in the change index; equal to the live incidents, resources
+    /// and assignments it covers (tests check this).
+    pub fn indexed_changes(&self) -> usize {
+        self.changes.len()
+    }
+
+    /// Every incident and resource in `q.zones`, and every assignment to an
+    /// incident in them, last written after `q.after`, in log order, as seen
+    /// at `now` (like the other queries). The answer stops after the first
+    /// log position that brings it to `q.limit` items, never inside one
+    /// position, so `upto` is exact: everything up to it is in the answer
+    /// and nothing after it is.
+    pub fn changes_since(&self, q: &ChangesSince, now: u64) -> Changes {
+        let limit = q.limit.clamp(1, MAX_CHANGE_ITEMS) as usize;
+        let zones: BTreeSet<ZoneId> = q.zones.iter().copied().take(MAX_CHANGE_ZONES).collect();
+        let from = Seq(q.after.0.saturating_add(1));
+        let mut cursors: Vec<_> = zones
+            .iter()
+            .filter_map(|z| self.changes.by_zone.get(z))
+            .map(|at| at.range(from..).peekable())
+            .collect();
+        let mut picked: Vec<Item> = Vec::new();
+        let mut upto = None;
+        let mut complete = true;
+        // Each round takes the lowest log position any zone still has to give.
+        while let Some(seq) = cursors
+            .iter_mut()
+            .filter_map(|c| c.peek().map(|(s, _)| **s))
+            .min()
+        {
+            let mut group: Vec<Item> = Vec::new();
+            for c in &mut cursors {
+                if let Some((s, items)) = c.peek()
+                    && **s == seq
+                {
+                    group.extend(items.iter().copied());
+                    c.next();
+                }
+            }
+            if !picked.is_empty() && picked.len() + group.len() > limit {
+                complete = false;
+                break;
+            }
+            picked.extend(group);
+            upto = Some(seq);
+            if picked.len() >= limit {
+                complete = cursors.iter_mut().all(|c| c.peek().is_none());
+                break;
+            }
+        }
+        let mut out = Changes {
+            incidents: Vec::new(),
+            resources: Vec::new(),
+            assignments: Vec::new(),
+            // A complete answer is current to everything this node applied.
+            // Never behind `after`: a client that already saw a later
+            // position from another node must not be sent backwards.
+            upto: if complete {
+                self.applied.max(q.after)
+            } else {
+                upto.unwrap_or(q.after)
+            },
+            complete,
+        };
+        for item in picked {
+            match item {
+                Item::Incident(id) => {
+                    if let Some(i) = self.incidents.get(&id) {
+                        out.incidents.push(as_of(i, now));
+                    }
+                }
+                Item::Resource(id) => {
+                    if let Some((r, _)) = self.snap.resources.get(&id) {
+                        out.resources.push(release_expired(r.clone(), now));
+                    }
+                }
+                Item::Assignment(i, r) => {
+                    if let Some(a) = self.assignments.get(&(i, r)) {
+                        out.assignments.push(a.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Drops incidents, assignments and resources that expired more than
     /// [`PRUNE_SLACK_MS`] before the latest committed client timestamp.
     /// Resource holds are never touched here: their units go back only in
@@ -124,24 +275,40 @@ impl State {
                 .resources
                 .values()
                 .any(|(r, _)| r.expires_at_ms <= cut);
+        let changes = &mut self.changes;
         if stale {
             let s = Arc::make_mut(&mut self.snap);
             s.applied = seq;
             s.incidents.retain(|_, (i, _)| !gone(i));
-            s.resources.retain(|_, (r, _)| r.expires_at_ms > cut);
+            s.resources.retain(|id, (r, _)| {
+                let keep = r.expires_at_ms > cut;
+                if !keep {
+                    changes.forget(Item::Resource(*id));
+                }
+                keep
+            });
         }
         let by_zone = &mut self.by_zone;
         self.incidents.retain(|id, i| {
             let keep = !gone(i);
-            if !keep && let Some(ids) = by_zone.get_mut(&i.zone) {
-                ids.remove(id);
-                if ids.is_empty() {
-                    by_zone.remove(&i.zone);
+            if !keep {
+                changes.forget(Item::Incident(*id));
+                if let Some(ids) = by_zone.get_mut(&i.zone) {
+                    ids.remove(id);
+                    if ids.is_empty() {
+                        by_zone.remove(&i.zone);
+                    }
                 }
             }
             keep
         });
-        self.assignments.retain(|_, a| a.expires_at_ms > cut);
+        self.assignments.retain(|&(i, r), a| {
+            let keep = a.expires_at_ms > cut;
+            if !keep {
+                changes.forget(Item::Assignment(i, r));
+            }
+            keep
+        });
     }
 }
 
@@ -159,6 +326,7 @@ impl StateMachine for State {
             s.applied = entry.seq;
             let mut stamp = 0;
             let cut = self.pruned_cut;
+            let mut assigned: Vec<(IncidentId, ResourceId)> = Vec::new();
             for w in writes {
                 match w {
                     // Already pruned: a plan from before the prune.
@@ -184,15 +352,27 @@ impl StateMachine for State {
                             ids.remove(&i.id);
                         }
                         self.by_zone.entry(i.zone).or_default().insert(i.id);
+                        self.changes.record(Item::Incident(i.id), i.zone, entry.seq);
                     }
                     Write::PutResource(r) => {
                         s.resources.insert(r.id, (r.clone(), version));
+                        self.changes.record(Item::Resource(r.id), r.zone, entry.seq);
                     }
                     Write::PutAssignment(a) => {
                         stamp = stamp.max(a.created_at_ms);
                         self.assignments.insert((a.incident, a.resource), a.clone());
+                        assigned.push((a.incident, a.resource));
                     }
                     Write::Presence(_) => {}
+                }
+            }
+            // After the loop, so an incident written in the same entry is known.
+            // An assignment whose incident is unknown (already pruned) has no
+            // zone and cannot be asked for.
+            for (i, r) in assigned {
+                if let Some(inc) = self.incidents.get(&i) {
+                    self.changes
+                        .record(Item::Assignment(i, r), inc.zone, entry.seq);
                 }
             }
             if stamp > 0 {
@@ -250,6 +430,9 @@ impl StateMachine for State {
                     .get(id)
                     .map(|(r, _)| release_expired(r.clone(), now)),
             ),
+            proto::Op::Query(Query::ChangesSince(q)) => {
+                OpResult::Changes(self.changes_since(q, now))
+            }
             _ => OpResult::Refused("not a query".into()),
         }
     }
