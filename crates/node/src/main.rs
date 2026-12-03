@@ -146,10 +146,10 @@ fn main() -> ExitCode {
     }
 }
 
-/// On SIGTERM or SIGINT: flush the event log and exit 0. Runs a one-thread
-/// runtime on its own thread; the node itself uses no async code.
 /// Logs every directory change: `presence_register` for each applied write,
-/// `presence_move` when a zone changes, `presence_expire` for each prune.
+/// with its outcome (ignored writes too; the analysis filters on
+/// `outcome`), `presence_move` when a live user's zone changes,
+/// `presence_expire` for each prune.
 fn presence_events(log: Arc<EventLog>) -> Sink {
     Box::new(move |change| match change {
         Change::Applied { seq, op, applied } => {
@@ -186,6 +186,8 @@ fn presence_events(log: Arc<EventLog>) -> Sink {
     })
 }
 
+/// On SIGTERM or SIGINT: flush the event log and exit 0. Runs a one-thread
+/// runtime on its own thread; the node itself uses no async code.
 fn stop_on_signal(id: NodeId, log: Arc<EventLog>) {
     let spawned = std::thread::Builder::new()
         .name("signals".into())

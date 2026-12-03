@@ -95,11 +95,11 @@ fn record(u: u32, expires_at_ms: u64) -> PresenceRecord {
 fn the_cache_answers_until_its_ttl_and_drops_expired_users() {
     let mut c = DiscoveryCache::new(1_000, 8);
     let q = PresenceFilter::InZone(ZoneId(2));
-    assert_eq!(c.get(&q, 0), None);
+    assert_eq!(c.get(&q, 50, 0), None);
     c.put(q.clone(), vec![record(1, 500), record(2, 5_000)], 2, 0);
-    let (r, matched) = c.get(&q, 600).unwrap();
+    let (r, matched) = c.get(&q, 50, 600).unwrap();
     assert_eq!((r.len(), matched), (1, 1), "user 1's lease ran out at 500");
-    assert_eq!(c.get(&q, 1_000), None, "too old");
+    assert_eq!(c.get(&q, 50, 1_000), None, "too old");
     assert_eq!((c.hits, c.misses), (1, 2));
 }
 
@@ -110,6 +110,20 @@ fn the_cache_keeps_a_bounded_number_of_answers() {
         c.put(PresenceFilter::InZone(ZoneId(z)), vec![], 0, u64::from(z));
     }
     assert_eq!(c.len(), 2);
-    assert!(c.get(&PresenceFilter::InZone(ZoneId(4)), 10).is_some());
-    assert!(c.get(&PresenceFilter::InZone(ZoneId(0)), 10).is_none());
+    assert!(c.get(&PresenceFilter::InZone(ZoneId(4)), 50, 10).is_some());
+    assert!(c.get(&PresenceFilter::InZone(ZoneId(0)), 50, 10).is_none());
+}
+
+#[test]
+fn a_cut_answer_does_not_answer_a_larger_query() {
+    // Review finding (DL-085): asked for 1 of 3 users, then for 50.
+    let mut c = DiscoveryCache::new(10_000, 8);
+    let q = PresenceFilter::InZone(ZoneId(2));
+    c.put(q.clone(), vec![record(1, 9_000)], 3, 0);
+    assert_eq!(c.get(&q, 50, 10), None, "the cached answer was cut at 1");
+    assert_eq!(c.get(&q, 1, 10).map(|(r, m)| (r.len(), m)), Some((1, 3)));
+    // A complete answer serves any limit, cut to it.
+    c.put(q.clone(), vec![record(1, 9_000), record(2, 9_000)], 2, 0);
+    assert_eq!(c.get(&q, 50, 10).map(|(r, _)| r.len()), Some(2));
+    assert_eq!(c.get(&q, 1, 10).map(|(r, m)| (r.len(), m)), Some((1, 2)));
 }

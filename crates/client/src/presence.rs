@@ -21,7 +21,7 @@ use proto::{
     PresenceRecord, Query, ZoneId,
 };
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 /// Cached discovery answers kept per user.
@@ -53,6 +53,11 @@ impl std::error::Error for PresenceError {}
 
 pub struct Presence {
     client: Arc<Client>,
+    /// Held from choosing an operation until it is answered, so this user's
+    /// operations get request numbers in the order they were chosen: a
+    /// refresh chosen before a move can never be numbered after it and
+    /// undo it in the directory (DL-085).
+    serial: tokio::sync::Mutex<()>,
     agent: Mutex<Agent>,
     cache: Mutex<DiscoveryCache>,
     max_answer: u32,
@@ -72,6 +77,7 @@ impl Presence {
     ) -> Presence {
         Presence {
             client,
+            serial: tokio::sync::Mutex::new(()),
             agent: Mutex::new(Agent::new(info, cfg.lease_ms, cfg.refresh_ms)),
             cache: Mutex::new(DiscoveryCache::new(cfg.cache_ms, CACHE_ENTRIES)),
             max_answer: cfg.max_answer,
@@ -114,6 +120,7 @@ impl Presence {
     /// registration again after the lease ran out. `Ok(false)` if nothing
     /// was due.
     pub async fn tick(&self) -> Result<bool, PresenceError> {
+        let _serial = self.serial.lock().await;
         let op = lock(&self.agent).due(now_ms());
         match op {
             Some(op) => self.send(op).await.map(|()| true),
@@ -129,6 +136,7 @@ impl Presence {
     /// Moves this user to `zone`. Cached answers are dropped, since the
     /// user's own zone shapes what it asks for.
     pub async fn move_to(&self, zone: ZoneId) -> Result<(), PresenceError> {
+        let _serial = self.serial.lock().await;
         let op = lock(&self.agent).move_to(zone, now_ms());
         lock(&self.cache).clear();
         match op {
@@ -139,21 +147,27 @@ impl Presence {
 
     /// Leaves the directory; the refresher stops.
     pub async fn leave(&self) -> Result<(), PresenceError> {
+        let _serial = self.serial.lock().await;
         let op = lock(&self.agent).leave();
         self.send(op).await
     }
 
-    /// Keeps the registration alive until [`Presence::leave`]. Failures are
-    /// left to the next tick: the agent registers again once a whole lease
-    /// has passed without a committed refresh.
+    /// Keeps the registration alive until [`Presence::leave`], or until the
+    /// last other handle to this `Presence` is dropped (a simulated crash):
+    /// the task holds only a weak reference. Failures are left to the next
+    /// tick: the agent registers again once a whole lease has passed
+    /// without a committed refresh.
     pub fn spawn_refresher(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let weak: Weak<Presence> = Arc::downgrade(&self);
+        drop(self);
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(TICK).await;
-                if lock(&self.agent).has_left() {
+                let Some(p) = weak.upgrade() else { break };
+                if lock(&p.agent).has_left() {
                     break;
                 }
-                let _ = self.tick().await;
+                let _ = p.tick().await;
             }
         })
     }
@@ -166,11 +180,11 @@ impl Presence {
         limit: u32,
     ) -> Result<Vec<PresenceRecord>, PresenceError> {
         let now = now_ms();
-        if let Some((records, matched)) = lock(&self.cache).get(&filter, now) {
+        let limit = limit.min(self.max_answer);
+        if let Some((records, matched)) = lock(&self.cache).get(&filter, limit, now) {
             self.log_query(&filter, records.len(), matched, true, 0, None);
             return Ok(records);
         }
-        let limit = limit.min(self.max_answer);
         let op = Op::Query(Query::Presence(PresenceQuery::Find {
             filter: filter.clone(),
             limit,

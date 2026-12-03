@@ -156,13 +156,21 @@ impl DiscoveryCache {
         }
     }
 
-    /// A cached answer for `filter` if it is younger than the TTL, without
-    /// users whose lease has run out since, and the number that matched.
-    pub fn get(&mut self, filter: &PresenceFilter, now: u64) -> Option<(Vec<PresenceRecord>, u32)> {
-        let fresh = self
-            .entries
-            .get(filter)
-            .filter(|c| now < c.fetched_at_ms.saturating_add(self.ttl_ms));
+    /// A cached answer for `filter` with at most `limit` users, if one is
+    /// younger than the TTL and can answer it: it holds at least `limit`
+    /// users, or every user that matched. Users whose lease has run out
+    /// since are left out. Also the number that matched.
+    pub fn get(
+        &mut self,
+        filter: &PresenceFilter,
+        limit: u32,
+        now: u64,
+    ) -> Option<(Vec<PresenceRecord>, u32)> {
+        let fresh = self.entries.get(filter).filter(|c| {
+            now < c.fetched_at_ms.saturating_add(self.ttl_ms)
+                // A smaller earlier query cannot answer a larger one (DL-085).
+                && (c.records.len() >= limit as usize || c.records.len() as u64 >= u64::from(c.matched))
+        });
         match fresh {
             Some(c) => {
                 self.hits += 1;
@@ -170,10 +178,11 @@ impl DiscoveryCache {
                     .records
                     .iter()
                     .filter(|r| r.expires_at_ms > now)
+                    .take(limit as usize)
                     .cloned()
                     .collect();
-                let dropped = (c.records.len() - records.len()) as u32;
-                Some((records, c.matched.saturating_sub(dropped)))
+                let expired = c.records.iter().filter(|r| r.expires_at_ms <= now).count() as u32;
+                Some((records, c.matched.saturating_sub(expired)))
             }
             None => {
                 self.misses += 1;

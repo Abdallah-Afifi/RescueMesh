@@ -3,15 +3,37 @@
 //! Every node applies the same writes in log order with the rules below, so
 //! every node holds the same directory after the same entries (design log
 //! DL-078). Nothing here reads a local clock. Time comes from the requests
-//! themselves (DL-079). A write is applied at its client timestamp, capped
-//! at [`CLOCK_SLACK_MS`] past whichever is later: the user's own current
-//! expiry, or the newest time any other recent writer was applied at. A
-//! client whose clock runs ahead therefore cannot register itself far into
-//! the future, and since writes are recorded at the capped time, it cannot
-//! move anyone else's cap either. A client whose clock runs behind only
-//! shortens its own lease. Pruning uses a committed clock that one fast
-//! clock cannot move: the second-highest applied time of the last
-//! [`CLOCK_WINDOW`] distinct writers.
+//! themselves (DL-079, amended by DL-085). A write is applied at its client
+//! timestamp, capped at [`CLOCK_SLACK_MS`] past whichever is later: the
+//! user's own current expiry, or the lower median of the other recent
+//! writers. The committed clock that pruning uses is the lower median of
+//! all recent writers. A recent writer is a user that wrote at least once
+//! in the last `max(`[`MIN_WINDOW`]`, records)` presence writes, counted at
+//! the latest time it was applied at. The window grows with the directory,
+//! so it spans about one refresh round however many users there are.
+//!
+//! What a wrong clock can do:
+//! - **Others are unaffected** while fewer than half of the recent writers
+//!   have wrong clocks, which covers every user of one client machine out of
+//!   three. A minority cannot move a median, and each user counts once
+//!   however often it writes, so no fast clock can prune, hide or shorten
+//!   anyone else's record, or make their writes be ignored. Users that stop
+//!   writing leave the window, so the dead cannot hold the clock back and
+//!   stop pruning. (DL-085: the second-highest time of the last 31
+//!   writers, used before, let two fast users, any two on one machine,
+//!   prune every honest record; even a median over a fixed 31 writers let
+//!   one machine whose users refresh in step fill the window.)
+//! - **A fast clock helps only itself.** Its own expiry is part of its cap,
+//!   so each refresh can be applied up to a lease past the last one, until
+//!   it reaches its own clock: a client `d` ahead can stay listed up to `d`
+//!   after its last refresh. Bounding that by the other writers would cap an
+//!   honest user whose only peers went quiet (the test
+//!   `a_user_who_stops_refreshing_does_not_shorten_anyone_elses_lease`).
+//! - **A slow clock hurts only itself.** A client more than a lease behind
+//!   writes records that have already expired by everyone else's time, and
+//!   one more than [`PRUNE_SLACK_MS`] behind the committed clock is ignored
+//!   after the next prune ([`Outcome::IgnoredPruned`]), although the cloud
+//!   still answers `Committed`.
 //!
 //! Queries are answered at the query's own timestamp, like incident queries:
 //! the same query gives the same answer on every node that applied the same
@@ -32,13 +54,14 @@ use proto::{
     ClientId, PresenceFilter, PresenceInfo, PresenceOp, PresenceRecord, PresenceWrite,
     ResourceKind, Seq, Version, ZoneId,
 };
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
+/// The fewest presence writes the clock window spans; otherwise it spans as
+/// many as there are records, about one refresh round.
+pub const MIN_WINDOW: u64 = 31;
 /// How far a write's or a query's client timestamp may stray from the
 /// committed clock. The same value the planner uses (`CLOCK_SLACK_MS`).
 pub const CLOCK_SLACK_MS: u64 = 5_000;
-/// Distinct recent writers whose latest timestamps give the committed clock.
-pub const CLOCK_WINDOW: usize = 31;
 /// Pruning runs at every entry whose `seq` is a multiple of this, so every
 /// node prunes at the same log positions (as the incident state does).
 pub const PRUNE_EVERY: u64 = 1_024;
@@ -138,10 +161,18 @@ pub struct Directory {
     by_capability: BTreeMap<ResourceKind, BTreeSet<ClientId>>,
     /// Every record by expiry, to count who is online without a scan.
     by_expiry: BTreeSet<(u64, ClientId)>,
-    /// The users that wrote most recently, oldest first, at most
-    /// [`CLOCK_WINDOW`], and the latest timestamp of each.
-    clock_users: VecDeque<ClientId>,
-    clock_ms: BTreeMap<ClientId, u64>,
+    /// Presence writes applied so far, ignored ones included.
+    writes: u64,
+    /// The recent writers: each one's last write number and latest applied
+    /// time.
+    recent: BTreeMap<ClientId, (u64, u64)>,
+    /// The recent writers by last write number, oldest first, to evict.
+    by_write: BTreeMap<u64, ClientId>,
+    /// The recent writers' `(time, user)`, sorted: the clock is its lower
+    /// median. A sorted vector, not a tree, because the median needs the
+    /// k-th element; an update moves at most a few tens of kilobytes at ten
+    /// thousand users.
+    by_time: Vec<(u64, ClientId)>,
     pruned_cut: u64,
     applied: Seq,
 }
@@ -158,20 +189,6 @@ const LAST: ClientId = ClientId {
     user: u32::MAX,
 };
 
-/// The second-highest value of `v`, the only one if there is one, 0 if none.
-fn second_highest(v: impl Iterator<Item = u64>) -> u64 {
-    let (mut first, mut second) = (None, None);
-    for x in v {
-        if first.is_none_or(|f| x > f) {
-            second = first;
-            first = Some(x);
-        } else if second.is_none_or(|s| x > s) {
-            second = Some(x);
-        }
-    }
-    second.or(first).unwrap_or(0)
-}
-
 fn remove_from<K: Ord>(index: &mut BTreeMap<K, BTreeSet<ClientId>>, key: K, user: ClientId) {
     if let Some(set) = index.get_mut(&key) {
         set.remove(&user);
@@ -186,38 +203,76 @@ impl Directory {
         Directory::default()
     }
 
-    /// The committed clock used for pruning: the second-highest applied time
-    /// of the recent distinct writers, 0 before any write.
+    /// The committed clock used for pruning: the lower median of the recent
+    /// writers' latest applied times, 0 before any write.
     pub fn clock_ms(&self) -> u64 {
-        second_highest(self.clock_ms.values().copied())
+        let n = self.by_time.len();
+        if n == 0 {
+            0
+        } else {
+            self.by_time[(n - 1) / 2].0
+        }
     }
 
-    /// Records `user`'s timestamp in the committed clock.
-    fn observe(&mut self, user: ClientId, sent_at_ms: u64) {
-        let latest = self.clock_ms.entry(user).or_insert(0);
-        *latest = (*latest).max(sent_at_ms);
-        if let Some(pos) = self.clock_users.iter().position(|&u| u == user) {
-            self.clock_users.remove(pos);
+    /// The lower median of the recent writers' latest times except
+    /// `user`'s, `None` if there is no other recent writer.
+    fn median_of_others(&self, user: ClientId) -> Option<u64> {
+        let own = self
+            .recent
+            .get(&user)
+            .and_then(|&(_, t)| self.by_time.binary_search(&(t, user)).ok());
+        let others = self.by_time.len() - usize::from(own.is_some());
+        if others == 0 {
+            return None;
         }
-        self.clock_users.push_back(user);
-        if self.clock_users.len() > CLOCK_WINDOW
-            && let Some(old) = self.clock_users.pop_front()
+        let m = (others - 1) / 2;
+        // Skip the user's own entry if it sits at or below the median.
+        let i = match own {
+            Some(p) if p <= m => m + 1,
+            _ => m,
+        };
+        Some(self.by_time[i].0)
+    }
+
+    /// Counts one presence write by `user`, applied at `t`, and drops the
+    /// writers that have not written within the window.
+    fn observe(&mut self, user: ClientId, t: u64) {
+        self.writes += 1;
+        let latest = match self.recent.remove(&user) {
+            Some((n, old)) => {
+                self.by_write.remove(&n);
+                if let Ok(at) = self.by_time.binary_search(&(old, user)) {
+                    self.by_time.remove(at);
+                }
+                // A late retry never moves a writer back in time.
+                old.max(t)
+            }
+            None => t,
+        };
+        self.recent.insert(user, (self.writes, latest));
+        self.by_write.insert(self.writes, user);
+        let at = self.by_time.partition_point(|x| *x < (latest, user));
+        self.by_time.insert(at, (latest, user));
+        let window = (self.records.len() as u64).max(MIN_WINDOW);
+        while let Some((&n, &old_user)) = self.by_write.first_key_value()
+            && n + window <= self.writes
         {
-            self.clock_ms.remove(&old);
+            self.by_write.remove(&n);
+            if let Some((_, old_t)) = self.recent.remove(&old_user)
+                && let Ok(at) = self.by_time.binary_search(&(old_t, old_user))
+            {
+                self.by_time.remove(at);
+            }
         }
     }
 
     /// The time `user`'s write sent at `sent_at_ms` is applied at: its own
     /// timestamp, capped at [`CLOCK_SLACK_MS`] past the later of the user's
-    /// current expiry and the newest applied time of any other recent writer.
-    /// Uncapped only for the very first writer.
+    /// current expiry and the lower median of the other users' last applied
+    /// times. Uncapped only when the directory holds no one else and the
+    /// user has no record.
     pub fn time_of(&self, user: ClientId, sent_at_ms: u64) -> u64 {
-        let others = self
-            .clock_ms
-            .iter()
-            .filter(|(u, _)| **u != user)
-            .map(|(_, t)| *t)
-            .max();
+        let others = self.median_of_others(user);
         let own = self.records.get(&user).map(|r| r.expires_at_ms);
         match others.max(own) {
             Some(base) => sent_at_ms.min(base.saturating_add(CLOCK_SLACK_MS)),
@@ -333,6 +388,12 @@ impl Directory {
         if same_run && mark.is_some_and(|m| w.req_seq <= m.req_seq) {
             return ignored(Outcome::IgnoredStale);
         }
+        // Another run's request sent before the last applied one is late,
+        // live record or not: otherwise an old run's delayed refresh could
+        // bring the user back after a newer run deregistered (DL-085).
+        if !same_run && mark.is_some_and(|m| w.sent_at_ms < m.sent_at_ms) {
+            return ignored(Outcome::IgnoredOtherRun);
+        }
         let live = self
             .records
             .get(&user)
@@ -389,7 +450,9 @@ impl Directory {
             (Some(r), Outcome::Refreshed | Outcome::Moved) => r.registered_at_ms,
             _ => t,
         };
-        let old_zone = self.records.get(&user).map(|r| r.zone);
+        // Only a live record has a zone to move from: a user registering
+        // again after its lease ran out did not move (DL-085).
+        let old_zone = live.as_ref().map(|r| r.zone);
         let record = record_of(
             user,
             w.incarnation,
@@ -504,6 +567,12 @@ impl Directory {
         }
         if d.by_expiry != self.by_expiry {
             return Err("expiry index differs from the records".into());
+        }
+        let mut times: Vec<(u64, ClientId)> =
+            self.recent.iter().map(|(&u, &(_, t))| (t, u)).collect();
+        times.sort_unstable();
+        if times != self.by_time || self.by_write.len() != self.recent.len() {
+            return Err("clock window out of step".into());
         }
         Ok(())
     }
