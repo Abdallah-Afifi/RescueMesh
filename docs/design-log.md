@@ -1082,3 +1082,17 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
 
 - **Memory: a limit.** The log is held in memory and never truncated (DL-022), so node memory grows by about 43 MB a minute at 400 ops/s, and 58 MB a minute with 6,000 users. That bounds a single run of the cluster to tens of minutes at these rates: an hour at 6,000 users is about 3.5 GB per node. Sweeps restart the nodes for every run, and the demo runs for minutes. A long-lived deployment would need log compaction behind a snapshot, which is out of this project's scope.
 - **Not measured here** (owner C): expiry accuracy and how often an answer contains a user who already left.
+- Measured 2026-12-04 in the emulated lab: sweep `experiments/sweeps/offline.toml` at commit `a08066f`, 5 seeds, 30 runs; analysis `analysis/phase2_offline.py`, summary and figure in `results/summary/offline/`. Every client process went offline for x seconds about every 20 s while the rest of the load ran.
+
+| Configuration | Episodes | Delay p50 / p95 (s) | Replayed / episode | Fetched / episode | Concurrent updates | Refused on replay |
+|---|---|---|---|---|---|---|
+| 5 s offline, 400 ops/s | 131 | 3.1 / 3.7 | 233 | 5,563 | 291 | 18 |
+| 10 s offline, 400 ops/s | 100 | 6.3 / 7.1 | 458 | 10,202 | 588 | 16 |
+| 20 s offline, 400 ops/s | 70 | 9.1 / 13.3 | 713 | 16,249 | 1,050 | 12 |
+| 10 s offline, 200 ops/s | 108 | 2.6 / 3.1 | 183 | 4,294 | 270 | 1 |
+| 10 s offline, 800 ops/s | 62 | 17.7 / 31.9 | 1,512 | 32,525 | 873 | 286 |
+
+  - **Correctness.** All 571 episodes reconciled. None was left unreconciled, and 0 writes were stranded: every queued write was replayed or dropped, and none was obsolete. 96–98% of offline reads were answered from the cache.
+  - **Refused on replay.** Every refusal (356 in episodes that began in the measured window, 585 counting warm-up and drain) was the planner's re-plan cap under contention ("resources kept changing; please retry", DL-063), the same refusal online clients get at these rates. None was a conflict with an offline change, and the client does not retry them.
+  - **The delay is the serial replay.** In the lab one replay costs about one commit, about 11 ms (DL-086's presence writes), so a process replays at most about 90 writes a second. At 800 ops/s a process writes about 63 a second while reconnecting, close to that bound. The delay therefore grows faster than the backlog: 17.7 s at the median and 31.9 s at p95 for 10 s offline. Every episode still converged.
+  - **Fix, not built:** replay different users in parallel, each in order. Order matters only per user, so this keeps the guarantees and divides the delay by the number of users with queued writes. The queue rule (online only when the queue is empty, under its lock) is unchanged by it.
