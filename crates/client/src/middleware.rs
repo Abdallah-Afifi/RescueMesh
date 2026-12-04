@@ -503,7 +503,7 @@ impl Middleware {
                     let claim = claim_of(&next.req.op);
                     self.log_claim(&next.req, &done, "reconcile", changed);
                     match (&done.result, claim) {
-                        (OpResult::Refused(why), Some((item, _))) => {
+                        (OpResult::Refused(why), Some((item, Some(_)))) => {
                             add(&|s| {
                                 s.refused_on_replay += 1;
                                 s.claims_refused += 1;
@@ -516,7 +516,9 @@ impl Middleware {
                                     .field("reason", why)
                             });
                         }
-                        (OpResult::Refused(why), None) => {
+                        // Not a claim, or an online claim queued after it
+                        // was sent.
+                        (OpResult::Refused(why), _) => {
                             add(&|s| s.refused_on_replay += 1);
                             let why = why.clone();
                             m.log_event(EventKind::Conflict, |e| {

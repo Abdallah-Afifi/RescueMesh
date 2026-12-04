@@ -173,15 +173,16 @@ impl State {
         &self.assignments
     }
 
-    /// Items in the change index; equal to the live incidents, resources
-    /// and assignments it covers (tests check this).
+    /// Items in the change index; equal to the live incidents, resources,
+    /// assignments and leases it covers (tests check this).
     pub fn indexed_changes(&self) -> usize {
         self.changes.len()
     }
 
-    /// Every incident and resource in `q.zones`, and every assignment to an
-    /// incident in them, last written after `q.after`, in log order, as seen
-    /// at `now` (like the other queries). The answer stops after the first
+    /// Every incident and resource in `q.zones`, every assignment to an
+    /// incident in them and every lease on an item in them, last written
+    /// after `q.after`, in log order, as seen at `now` (like the other
+    /// queries). The answer stops after the first
     /// log position that brings it to `q.limit` items, never inside one
     /// position, so `upto` is exact: everything up to it is in the answer
     /// and nothing after it is.
@@ -389,10 +390,10 @@ impl StateMachine for State {
                     }
                     // Ended by the last prune's cut: a plan from before it.
                     Write::PutLease(l) if l.expires_at_ms <= cut => {
-                        stamp = stamp.max(l.updated_at_ms);
+                        stamp = stamp.max(l.requested_at_ms);
                     }
                     Write::PutLease(l) => {
-                        stamp = stamp.max(l.updated_at_ms);
+                        stamp = stamp.max(l.requested_at_ms);
                         let mut l = l.clone();
                         // Granted by this entry, unless it was granted before.
                         l.granted_at = s
@@ -465,7 +466,9 @@ impl StateMachine for State {
     /// Answers as of the request's own timestamp: an incident past its TTL is
     /// `Expired`, a zone lists only incidents still live, and a resource
     /// shows the units free at that time, expired holds released. An
-    /// incident or resource already pruned is unknown (`None`).
+    /// incident or resource already pruned is unknown (`None`). Leases are
+    /// judged at `plan_time` of that timestamp instead, as plans judge them
+    /// (`claims`, DL-089).
     fn query(&self, req: &Request) -> OpResult {
         let now = req.sent_at_ms;
         match &req.op {

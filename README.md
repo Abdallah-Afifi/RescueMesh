@@ -22,7 +22,7 @@ The project is graded on distributed-systems design, measurement and documentati
 | `docs/deployment.md` | Setting up and running the six machines, the demo and the experiments. |
 | `docs/phase1-plan.md` | Phase 1 requirements, who owns what, interfaces, schedule. |
 | `docs/phase2-plan.md` | Phase 2 requirements, decisions to settle, who owns what, interfaces, schedule. |
-| `docs/phase2/` | Phase 2 report drafts by workstream: `report-directory.md` (C), `report-cloud.md` (A). |
+| `docs/phase2/` | Phase 2 report drafts by workstream: `report-directory.md` (C), `report-cloud.md` (A), `report-claims.md` (D). |
 | `docs/workstream-d-phase2.md` | Claims, leases and conflicts: operations, policy, `Reconciling`, consistency model, measurements (D). |
 | `docs/workstream-e-phase2.md` | Offline operation: link states, outbox, reconnection, policy, measurements (E). |
 | `docs/design-log.md` | Every design decision, the alternatives, and the reason. Add an entry whenever a decision is made or changed. |

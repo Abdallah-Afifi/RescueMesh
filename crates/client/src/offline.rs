@@ -283,7 +283,14 @@ impl Cache {
             Query::Lease(id) => self.leases.get(id).map(|(l, _)| {
                 OpResult::Lease((l.expires_at_ms > now).then(|| self.lease_as_of(l, now)))
             }),
-            Query::Claims(item) => Some(OpResult::Leases(self.claims(*item, now))),
+            // Only for an item the cache holds: an unknown one may simply
+            // not be cached, and "no claims" would be a guess.
+            Query::Claims(item)
+                if self.resources.contains_key(&item.id())
+                    || self.incidents.contains_key(&item.id()) =>
+            {
+                Some(OpResult::Leases(self.claims(*item, now)))
+            }
             _ => None,
         }
     }
@@ -671,6 +678,17 @@ mod tests {
         assert_eq!(
             c.answer(&Query::IncidentsInZone(ZoneId(2)), &zones, 5_000),
             Some(OpResult::Incidents(vec![inc.clone()]))
+        );
+        // Claims on an item the cache does not hold: a miss, not "none".
+        let unknown = proto::ClaimItem::Task(IncidentId {
+            client: id.client,
+            incarnation: id.incarnation,
+            seq: id.seq + 1,
+        });
+        assert_eq!(c.answer(&Query::Claims(unknown), &zones, 5_000), None);
+        assert_eq!(
+            c.answer(&Query::Claims(proto::ClaimItem::Task(id)), &zones, 5_000),
+            Some(OpResult::Leases(vec![]))
         );
         assert_eq!(
             c.answer(&Query::IncidentsInZone(ZoneId(3)), &zones, 5_000),

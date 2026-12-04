@@ -7,8 +7,7 @@ Reads, per run, the events of every client process (`client*-<p>.jsonl`):
 - `lease_claim` for every answered claim, renewal, release and resolution
   (`op`, `outcome`, `speculative`, `version_changed`, `latency_us`,
   `phase`, `reason`, `lease`, `other`, `claimed_at_ms`, `expires_at_ms`);
-- `lease_resolved` when an owner resolved a pair (`keep`, `drop`,
-  `reconciling_ms`);
+- `lease_resolved` when an owner resolved a pair (`keep`, `drop`);
 
 and the nodes' `replan` events (`cloud*-node.jsonl`), each a plan the
 coordinator rejected as stale (invariant I3).
@@ -253,9 +252,9 @@ def write_outputs(rows, summary, out: Path):
         "",
         "Means over seeds with 95% Student-t intervals. Time in Reconciling is split by how",
         "the pair ended: the owner's resolution (owners look every "
-        f"{rows[0]['resolve_every_secs']} s, so this is mostly that",
-        "period), a claimant's release, or expiry (the claimants wait; the later lease ends no",
-        "later than the earlier).",
+        f"{rows[0]['resolve_every_secs']} s in a cache synced every 2 s, so this is",
+        "mostly those periods), a release by the online claimant (who does not know its lease",
+        "was paired), or expiry (the later lease ends no later than the earlier).",
         "",
         "| series | x | seeds | " + " | ".join(n for _, n in COLUMNS) + " |",
         "|---|---|---|" + "---|" * len(COLUMNS),

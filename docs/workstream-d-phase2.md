@@ -25,7 +25,7 @@ He also connected it to the client, the load generator, the demo and the measure
 
 `seen_version` is `None` for a claim made online. A claim made offline carries the version of the item the client last saw: the log position of the item's last write, from the client's cache. Such a claim is speculative, and is labelled so in the client's events and in the lease (`Lease::speculative`).
 
-Results: `Claimed(lease)`, `Reconciling(lease)`, `Accepted` (a release), `Refused(reason)`.
+Results: `Claimed(lease)` (a claim, a renewal, or the lease kept by a resolution), `Reconciling(lease)`, `Released(other)` (a release; `other` is the lease that now holds the item if the release ended a pair), `Refused(reason)`.
 
 ## How a lease is kept (`crates/incident/src/claims.rs`)
 
@@ -85,10 +85,10 @@ The client learns of the refusal on reconnection, as a `speculative_refused` con
 - **Load generator** (`rm-loadgen`):
   - The mix gains `claim` (one unit of a resource; or, half the time when the user holds a live lease, its release) and `task`.
   - Claims aim at the same targets in every process: the `--claim-targets` resources with free units and unclaimed open incidents that come first in a shared order (a hash of the id, which spreads their owners over the processes), from the process's cache. Users claim what looks free to them; conflicts come from what changed since they looked. Fewer targets means more contention.
-  - A user whose claim moved into `Reconciling` waits for the owner or the expiry rather than release it.
+  - The offline claimant never releases a speculative lease, so it waits for the owner or the expiry. The online claimant does not know its lease was paired and releases it about half the time, which ends the pair by release.
   - Other flags:
     - `--claim-lease-secs`: the lease each claim asks for;
-    - `--resolve-every-secs`: how often owners look for pairs on the targets they own and resolve them (`lease_resolved` event, `reconciling_ms`);
+    - `--resolve-every-secs`: how often owners look in their cache for pairs on any item they own and resolve them (`lease_resolved` event);
     - `--offline-processes N`: only processes `0..N` of each client machine go offline.
 - **Demo step 9, "Conflicting claim"** (`experiments/demo.sh`, `rm-loadgen conflict`), narrated as it runs:
   1. An owner offers a generator, and client A's cache sees it.
@@ -106,9 +106,21 @@ The client learns of the refusal on reconnection, as a `speculative_refused` con
 - Analysis `analysis/phase2_claims.py`, per run and per configuration:
   - conflicts by type: online race refused, speculative reconciled automatically, speculative moved into `Reconciling`, speculative refused;
   - claim latency;
-  - time in `Reconciling`, by how the pair ended: by the owner (who looks every 2 s, so this is mostly that period), by a claimant's release, or at expiry;
+  - time in `Reconciling`, by how the pair ended: by the owner (who looks every 2 s in a cache brought up to date every 2 s, so this is mostly those periods, up to about 4 s), by a claimant's release, or at expiry;
   - stale-version rejections of claims (the nodes' `replan` events): two claims planned against the same version, the later one planned again. This is the race; a refusal means the item was already held.
-- Results: DL-089 and `results/summary/conflict/`.
+- Results (DL-089; `results/summary/conflict/conflict.md`, figure `conflict.png`), 5 seeds, 35 runs:
+
+| Configuration | Online refused: item held | Online planned again (stale) | Speculative into `Reconciling` | Speculative granted though changed | Claim latency p50 / p95 |
+|---|---|---|---|---|---|
+| 2 targets, half offline | 77% | 0.9% | 14% | 4% | 13.0 / 20.7 ms |
+| 8 targets, half offline | 61% | 1.0% | 26% | 8% | 13.0 / 20.7 ms |
+| 32 targets, half offline | 34% | 0.8% | 31% | 18% | 13.0 / 20.7 ms |
+| 8 targets, none offline | 73% | 0.9% | - | - | 12.9 / 20.7 ms |
+| 8 targets, all offline | 51% | 0.8% | 24% | 9% | 13.1 / 20.6 ms |
+
+  - Pairs left `Reconciling` by the owner's decision in 65% of cases, at a median of 2.3–2.9 s (the owners' polling period and cache sync).
+  - 32% ended at expiry, at a median of 4.1–6.7 s, and 3% by a release.
+  - Claim latency is one commit, whatever the contention.
 
 ## Tests
 

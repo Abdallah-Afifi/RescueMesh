@@ -151,6 +151,11 @@ pub struct Lease {
     pub claimed_at_ms: u64,
     /// The plan time of the last write to this lease.
     pub updated_at_ms: u64,
+    /// The client timestamp of the request behind the last write to this
+    /// lease. It feeds the committed clients' clock like any client
+    /// timestamp (DL-072); plan times would only ever move that clock 5 s
+    /// past itself.
+    pub requested_at_ms: u64,
     pub expires_at_ms: u64,
     /// The item's own expiry when claimed. A lease never runs past it, nor
     /// past the resource's current expiry.

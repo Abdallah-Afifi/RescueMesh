@@ -174,6 +174,7 @@ pub fn claim(snap: &Snapshot, req: &Request, now: u64) -> PlanOutput {
         units,
         claimed_at_ms: now,
         updated_at_ms: now,
+        requested_at_ms: req.sent_at_ms,
         expires_at_ms: 0,
         item_expires_at_ms: 0,
         seen_version: seen,
@@ -255,6 +256,13 @@ pub fn claim(snap: &Snapshot, req: &Request, now: u64) -> PlanOutput {
         // assignments: what it saw already showed this.
         return refused(taken);
     }
+    // A task has no hold to show whether a lease still stands: of several
+    // live leases (possible across plans made at different times, which are
+    // not monotone), contest the one granted last.
+    let mut held = held;
+    if r.is_none() {
+        held.sort_by_key(|(o, _)| std::cmp::Reverse(o.granted_at));
+    }
     let Some((other, ov)) = held.into_iter().find(|(o, _)| {
         contestable(o)
             && r.as_ref()
@@ -285,6 +293,7 @@ pub fn claim(snap: &Snapshot, req: &Request, now: u64) -> PlanOutput {
     let mut theirs = other.clone();
     theirs.reconciling_with = Some(mine.id);
     theirs.updated_at_ms = now;
+    theirs.requested_at_ms = req.sent_at_ms;
     read_set.push((other.id, ov));
     finish(
         r,
@@ -321,6 +330,7 @@ pub fn renew(snap: &Snapshot, req: &Request, now: u64) -> PlanOutput {
     }
     let mut l2 = as_of(snap, l, now);
     l2.updated_at_ms = now;
+    l2.requested_at_ms = req.sent_at_ms;
     let mut read_set = vec![(l.id, lv)];
     let mut writes = Vec::new();
     match l.item {
@@ -364,6 +374,7 @@ fn end_pair(
     (keep, kv): (&Lease, Version),
     (drop, dv): (&Lease, Version),
     now: u64,
+    requested_at: u64,
 ) -> PlanOutput {
     let mut read_set = vec![(keep.id, kv), (drop.id, dv)];
     let mut writes = Vec::new();
@@ -388,6 +399,7 @@ fn end_pair(
     let mut kept = keep.clone();
     kept.reconciling_with = None;
     kept.updated_at_ms = now;
+    kept.requested_at_ms = requested_at;
     writes.push(Write::PutLease(kept.clone()));
     writes.push(Write::DeleteLease(drop.id));
     PlanOutput {
@@ -414,7 +426,7 @@ pub fn release(snap: &Snapshot, req: &Request, now: u64) -> PlanOutput {
         return refused("the lease has ended");
     }
     if let Some(other) = partner(snap, l, now) {
-        let mut out = end_pair(snap, other, (l, lv), now);
+        let mut out = end_pair(snap, other, (l, lv), now, req.sent_at_ms);
         if let OpResult::Claimed(kept) = out.result {
             out.result = OpResult::Released(Some(kept));
         }
@@ -456,7 +468,7 @@ pub fn resolve(snap: &Snapshot, req: &Request, now: u64) -> PlanOutput {
     if partner(snap, k.0, now).map(|(o, _)| o.id) != Some(*drop) {
         return refused("those leases are not in Reconciling with each other");
     }
-    end_pair(snap, k, d, now)
+    end_pair(snap, k, d, now, req.sent_at_ms)
 }
 
 #[cfg(test)]

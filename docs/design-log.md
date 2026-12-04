@@ -1144,7 +1144,7 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
     - Visible to every client: `Query::Lease` and `Query::Claims(item)` show both claimants of a pair, and leases are in the catch-up read (`ChangesSince`), so a client's cache, and later its peers, see pairs too. A release that ends a pair answers `Released(Some(the other lease))`.
   - **Time.** A lease is timed and judged at the plan's time, like holds (DL-072), so a client whose clock is fast gains at most 5 s. Queries about leases judge them at the same kind of time (`plan_time` of the asker's timestamp). Found in the demo: with few requests the committed clock lags real time, and a lease judged by the asker's own clock looked over while every plan still held it.
   - **Client** (`crates/client/src/middleware.rs`). A claim made while the link is down is queued as speculative, against its item's version in the cache (`Version` = the log position of the item's last write), 0 if not cached. A claim already sent when the link went down is queued as sent, online: it may have been committed as one. On replay, a claim moved into `Reconciling` or refused is a `conflict` (`reconciling`, `speculative_refused`) and counted in the `reconciled` event. Every answered claim, renewal, release and resolution is a `lease_claim` event.
-  - **The load generator's users** claim targets that look free in their cache. A user whose claim moved into `Reconciling` waits for the owner or the expiry rather than release it. Owners look for pairs on the claim targets they own every 2 s, and keep the earlier claim. It acted on the state as it was; the later one, made offline, did not.
+  - **The load generator's users** claim targets that look free in their cache. The offline claimant never releases a speculative lease, so it waits for the owner or the expiry. The online claimant does not know its lease was paired and releases it about half the time, which ends the pair by release. Owners look every 2 s, in their cache (brought up to date every 2 s, leases included), for pairs on any item they own, and keep the earlier claim. It acted on the state as it was; the later one, made offline, did not.
   - `PROTOCOL_VERSION` 5.
 - Consistency model for claims:
   - Online claims are serialised by the log and the version check, so they are linearizable: a granted claim holds units no other committed claim holds.
@@ -1180,3 +1180,30 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
     - the measurement mixed pairs ended by the owner, by a release and by expiry.
   - `crates/node/tests/phase2_localhost.rs`, `a_conflicting_claim_made_offline_ends_in_reconciling_and_its_owner_resolves_it`: against three real nodes.
   - `rm-loadgen conflict`: demo step 9.
+- Measured 2026-12-04 in the emulated lab: sweep `experiments/sweeps/conflict.toml` at commit `4947bc2`, 5 seeds, 35 runs, all complete; analysis `analysis/phase2_claims.py`, summary and figure in `results/summary/conflict/`.
+  - The load: 400 ops/s, a fifth of them claims (about 60 claims and 20 task claims a second), 10 s leases, offline episodes of 10 s about every 20 s.
+  - **Claim latency does not depend on contention or on offline claimants:** 13.0 ms at the median and 20.7 ms at p95 in every configuration, one commit (DL-086's presence writes take about 11 ms).
+  - **The race itself is rare.** Two claims planned against the same version, with the second planned again, are 0.8–1.0% of online claims.
+  - **Most refusals are claims on items already held.** Users claim what looked free in a cache up to 2 s old. With 2, 8 or 32 targets, 77%, 61% or 34% of online claims were refused because an earlier committed claim held the item. That is the first committed claim winning, as decision 8 says, not a conflict state.
+  - **Speculative claims, half the processes going offline:**
+
+    | Targets | Moved into `Reconciling` | Granted although the item changed |
+    |---|---|---|
+    | 2 | 14% | 4% |
+    | 8 | 26% | 8% |
+    | 32 | 31% | 18% |
+
+    The rest were refused: held by what the client had seen, by assignments or by a pair (about 44% at 8 targets), or the item was no longer claimable (about 19%). With fewer targets, more claims find a pair already formed, which they may not join.
+  - **Share of claimants going offline** (25%, 50%, 100% of processes, 8 targets): 24–29% of speculative claims went into `Reconciling`, and 8–9% were granted although the item changed.
+  - **Leaving `Reconciling`.** Of 7,650 pairs:
+    - 65% were resolved by the owner, at a median of 2.3–2.9 s per configuration. That is the owners' 2 s period plus the cache's 2 s sync, not a cost of the cloud.
+    - 32% ended at expiry, at a median of 4.1–6.7 s. The later lease ends with the earlier one, which had on average half of its 10 s left, and owners cannot resolve while their own process is offline: 40% ended this way when every process went offline.
+    - 3% ended by a release.
+    - No pair outlived its first claim.
+- Fixed after the sweep (not in the measured binaries), from a second review:
+  - **Lease entries fed plan times into the committed clients' clock.** Plan times are at most 5 s past that clock, so with traffic made only of claims it would lag ever further. Leases now carry the request's timestamp (`requested_at_ms`) for it. In the sweep, reports were half the entries and set the median.
+  - **The cache answered "no claims" offline** for an item it does not hold; that is now a miss.
+  - **A speculative task claim could contest a lease already superseded** by a plan made at a later time. It now contests the lease granted last.
+  - **An owner's resolution that could not be sent** was not tried again.
+  - **A re-queued online claim refused on replay** was labelled speculative. The analysis already left such claims out.
+  - None of these changes a measured number beyond the first's effect on the clock, which reports dominated.

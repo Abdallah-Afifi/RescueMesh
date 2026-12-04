@@ -363,7 +363,9 @@ async fn resolve_loop(
     log: Arc<EventLog>,
     every: Duration,
 ) {
-    let mut tried = std::collections::BTreeSet::new();
+    // Pairs already answered (resolved, or refused because they had ended),
+    // until they expire; one that could not be sent is tried again.
+    let mut done: BTreeMap<(proto::LeaseId, proto::LeaseId), u64> = BTreeMap::new();
     while !run.end_gen.load(Ordering::Relaxed) {
         time::sleep(every).await;
         let Some(m) = mw.offline_manager() else {
@@ -373,6 +375,7 @@ async fn resolve_loop(
             continue;
         }
         let now = now_ms();
+        done.retain(|_, until| *until > now);
         let pairs: Vec<(proto::Lease, proto::Lease)> = m.with_cache(|c| {
             c.leases
                 .values()
@@ -385,7 +388,7 @@ async fn resolve_loop(
                 .collect()
         });
         for (a, b) in pairs {
-            if !tried.insert((a.id, b.id)) {
+            if done.contains_key(&(a.id, b.id)) {
                 continue;
             }
             let Some(owner) = owners.get(&a.owner) else {
@@ -400,9 +403,11 @@ async fn resolve_loop(
                 keep: keep.id,
                 drop: drop.id,
             };
-            if let Ok(r) = owner.client.submit_as(op, "background").await
-                && let OpResult::Claimed(_) = r.result
-            {
+            let Ok(r) = owner.client.submit_as(op, "background").await else {
+                continue;
+            };
+            done.insert((a.id, b.id), a.expires_at_ms.max(b.expires_at_ms));
+            if let OpResult::Claimed(_) = r.result {
                 log.emit(
                     log.event(EventKind::LeaseResolved)
                         .field("item", client::item_name(a.item))

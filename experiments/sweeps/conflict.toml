@@ -11,7 +11,8 @@
 # resources and open incidents by a shared order, for 10 s leases. Processes
 # that go offline do so for 10 s about every 20 s; their claims are queued as
 # speculative claims and sent on reconnection. Owners resolve pairs in
-# Reconciling on their own targets every 2 s, for the earlier claim. Two
+# Reconciling on any item they own every 2 s, from their cache (synced every
+# 2 s), for the earlier claim. Two
 # series:
 #   - claim contention: 2, 8, 32 targets, half the processes going offline;
 #   - share of offline claimants: 0, 1, 2, 4 of the 4 processes per client

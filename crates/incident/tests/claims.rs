@@ -971,3 +971,29 @@ fn leases_reach_the_catch_up_read_with_their_pairs() {
     );
     assert!(ch.leases.iter().all(|(l, _)| l.granted_at > Version(0)));
 }
+
+#[test]
+fn claims_alone_keep_the_committed_clock_moving() {
+    // Only offers and claims, no reports: lease entries must still carry the
+    // clients' time into the committed clock (DL-072), not plan times, which
+    // are at most 5 s past it and would let it fall ever further behind.
+    let mut c = Cloud::new();
+    let res = c.offer(10, 1);
+    c.advance(T0);
+    let later = T0 + 600_000;
+    for k in 0..40u64 {
+        let l = c.submit(&req(rid(20, 2 * k + 1), later + k, claim(res, 1, None)));
+        if let OpResult::Claimed(l) = l {
+            c.submit(&req(
+                rid(20, 2 * k + 2),
+                later + k,
+                Op::ReleaseLease { lease: l.id },
+            ));
+        }
+    }
+    assert!(
+        c.snap().clients_now_ms >= later,
+        "{}",
+        c.snap().clients_now_ms
+    );
+}

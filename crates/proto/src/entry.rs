@@ -14,6 +14,9 @@ pub struct Entry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// `Result` is nearly every entry; boxing it to shrink the rare variants
+// would cost an allocation per entry.
+#[allow(clippy::large_enum_variant)]
 pub enum EntryKind {
     /// The committed outcome of one client request. At most one per `req`
     /// (invariant I1).
