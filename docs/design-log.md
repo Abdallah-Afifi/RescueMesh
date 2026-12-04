@@ -1199,7 +1199,6 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
     - 65% were resolved by the owner, at a median of 2.3–2.9 s per configuration. That is the owners' 2 s period plus the cache's 2 s sync, not a cost of the cloud.
     - 32% ended at expiry, at a median of 4.1–6.7 s. The later lease ends with the earlier one, which had on average half of its 10 s left, and owners cannot resolve while their own process is offline: 40% ended this way when every process went offline.
     - 3% ended by a release.
-    - No pair outlived its first claim.
 - Fixed after the sweep (not in the measured binaries), from a second review:
   - **Lease entries fed plan times into the committed clients' clock.** Plan times are at most 5 s past that clock, so with traffic made only of claims it would lag ever further. Leases now carry the request's timestamp (`requested_at_ms`) for it. In the sweep, reports were half the entries and set the median.
   - **The cache answered "no claims" offline** for an item it does not hold; that is now a miss.

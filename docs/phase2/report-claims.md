@@ -104,7 +104,7 @@ Emulated lab (DL-077), sweep `experiments/sweeps/conflict.toml`, 5 seeds, 35 run
   - 65% left by the owner's decision, at a median of 2.3–2.9 s: the owners' 2 s period plus the cache's 2 s sync, which a real owner would replace with a notification.
   - 32% ended at expiry, at a median of 4.1–6.7 s, since the later lease ends with the earlier one. Owners cannot decide while offline: 40% of pairs ended this way when every process went offline.
   - 3% ended by a release.
-- **Safety.** No unit was given twice. The tests check this after every commit, including 60 random interleavings (Section 5). In the lab, every pair ended by one of the three ways above, never by contradictory state.
+- **Safety** is shown by the tests, not by the sweep. They check after every commit that no unit is given twice, including over 60 random interleavings (Section 5). The sweep does not check the nodes' state.
 
 ## 5. Test plan additions (workstream D)
 
