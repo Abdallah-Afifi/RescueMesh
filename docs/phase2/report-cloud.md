@@ -58,7 +58,25 @@ Each node can report a 64-bit FNV-1a hash of its whole directory: every record, 
 
 Filled in from `results/summary/presence/` (sweep `experiments/sweeps/presence.toml`, analysis `analysis/presence.py`).
 
-RESULTS_PLACEHOLDER
+Sweep `experiments/sweeps/presence.toml` in the emulated lab, 5 seeds; analysis `analysis/presence.py` (summary `results/summary/presence/presence.md`, figure `presence-latency.png`) and `analysis/analyze.py` for failover (`results/summary/presence-phase1/`). Full table and reasoning: DL-086.
+
+**What presence costs the cloud.** Presence ran on top of the Phase 1 incident mix at a fixed 400 ops/s. With 0 to 6,000 users registered, refreshing every 10 s, it added up to 648 committed writes a second, 1,027 log entries a second in all.
+- **Incident latency did not rise.** Its median stayed at 12–13 ms, and its p99 fell from 31.9 to 25.3 ms.
+- **Presence writes take 11 ms** at the median and 23 ms at p99, like any other write on the commit path.
+- **Decision 1 stands:** sending presence through the log costs nothing measurable at these loads, so the batching fallback was not built.
+
+**Convergence and agreement.** A committed presence entry is applied by the last of the three nodes a median of about 3 ms after the first, and 7–10 ms at p99. Over 474,000 entries, every one was applied by all three nodes with the same outcome. Discovery queries answered by a node take 3.1 ms at the median and 4.0 ms at p99.
+
+**Under failure.** With the coordinator silenced for 10 s during presence churn:
+- 16,125 presence writes were committed while it was silent;
+- failover took 0.5 s, the same as in Phase 1 (0.5–0.67 s);
+- the woken node caught up 7,184 entries in 0.33 s and then agreed with the others on every entry;
+- the sweep had no false suspicions.
+
+**Limits.**
+- The log is kept in memory, so node memory grows by about 43–58 MB a minute at these rates. A single run of the cluster is therefore bounded to tens of minutes; long-lived operation would need log compaction.
+- Discovery answers come from one node's applied state and may miss a write committed in the last replication round. The end-to-end test observed this right after a burst of registrations.
+- One incident rate (400 ops/s) was combined with presence; the Phase 1 sweeps cover the other rates without it.
 
 ## 6. Test plan additions (workstream A)
 
@@ -84,7 +102,7 @@ No new library. Designed and written by the team:
 
 | Plan decision | What we did | Entry |
 |---|---|---|
-| 1. Directory writes through the log | Kept: ordinary writes on the Phase 1 path. Whether refresh batching, the fallback, is needed is decided by the presence sweep (Section 5). | DL-078, DL-086 |
+| 1. Directory writes through the log | Kept: ordinary writes on the Phase 1 path. Refresh batching, the fallback, was not needed: no measurable cost up to 648 presence writes/s (Section 5). | DL-078, DL-086 |
 | 2. Expiry from a clamped committed clock | Changed by C: capped by the user's own expiry and the other writers' times. Then changed by A after review: medians over a window that grows with the directory, because the second-highest time let two fast clocks prune every honest record. | DL-079, DL-085 |
 | 3. Newer incarnation replaces | Changed: incarnations are random, so the client's timestamp decides; a late request from an old run is ignored even after a lapse. | DL-080, DL-085 |
 | 4. Presence outside the snapshot | Kept. | DL-078 |
