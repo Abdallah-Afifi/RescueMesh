@@ -57,6 +57,7 @@ fn config(test_no: u16) -> Config {
             refresh_ms: 2_000,
             ..PresenceCfg::default()
         },
+        p2p: Default::default(),
     }
 }
 
