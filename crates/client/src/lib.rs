@@ -25,7 +25,7 @@ pub mod testkit;
 pub use eventlog::EventLog;
 pub use middleware::{
     AckTracker, Client, Completed, Middleware, MiddlewareStats, Phase, RetryPolicy, SubmitError,
-    fresh_incarnation, now_ms, op_name,
+    claim_of, fresh_incarnation, item_name, now_ms, op_name,
 };
 pub use net::{ClientNet, NetConfig, NetStats};
 pub use presence::{Presence, PresenceError};

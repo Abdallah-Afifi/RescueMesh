@@ -8,9 +8,9 @@
 //! | [`LoadSource`] | incident service (D)  | heartbeats (B), C       |
 //! | [`Transport`]  | runtime (B)           | A, C                    |
 
-use crate::domain::{Assignment, Incident, OpResult, Request, ResourceOffer, Write};
+use crate::domain::{Assignment, Incident, Lease, OpResult, Request, ResourceOffer, Write};
 use crate::entry::{Entry, View};
-use crate::ids::{IncidentId, NodeId, ResourceId, Seq, Version};
+use crate::ids::{IncidentId, LeaseId, NodeId, ResourceId, Seq, Version};
 use crate::msg::{ClientReq, LoadSample, NodeMsg};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -34,6 +34,9 @@ pub struct Snapshot {
     pub incidents: BTreeMap<IncidentId, (Incident, Version)>,
     pub resources: BTreeMap<ResourceId, (ResourceOffer, Version)>,
     pub assignments: BTreeMap<(IncidentId, ResourceId), Assignment>,
+    /// Every lease not yet pruned, by id (Phase 2, DL-089, DL-090). A lease
+    /// past its expiry has ended, though it stays here until a prune.
+    pub leases: BTreeMap<LeaseId, (Lease, Version)>,
 }
 
 /// What the planner returns for one request.

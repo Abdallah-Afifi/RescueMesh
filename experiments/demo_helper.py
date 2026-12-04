@@ -17,6 +17,8 @@ run by hand:
     ctl ARGS...                  rm-ctl with the demo config (from a machine that reaches the nodes)
     coordinator                  print the current coordinator's id
     recovery --node N [--secs S] watch N go Syncing -> Active and catch up before it takes work again
+    offline-watch [--tag T]      narrate the offline episodes of a tagged load (step 8)
+    conflict [--offline S]       a scripted conflicting claim, one client offline (step 9)
     stop                         stop nodes and load everywhere (TERM, then KILL)
 
 State (hosts, config, pids) is kept in runs/demo/state.json on the controller.
@@ -323,6 +325,24 @@ def cmd_offline_watch(args):
     return 0 if offline <= reconciled else 1
 
 
+def cmd_conflict(args):
+    """Demo step 9, conflicting claim (DL-090): `rm-loadgen conflict` on the
+    first client machine, narrated as it runs. Two clients claim one
+    generator, one of them while offline; the speculative claim moves the
+    generator into Reconciling on reconnection, and its owner resolves it."""
+    state, _, clients, _ = ctx(args)
+    h = clients[0]
+    cmd = (f'"$(pwd -P)/target/release/rm-loadgen" conflict --config {state["config"]} --machine 1 '
+           f'--zone {args.zone} --offline-secs {args.offline:g}')
+    if h.ssh is None:
+        return subprocess.run(["bash", "-c", cmd]).returncode
+    r = h.run(cmd, check=False, timeout=120)
+    print(r.stdout, end="")
+    if r.returncode:
+        print(r.stderr, end="", file=sys.stderr)
+    return r.returncode
+
+
 def cmd_status(args):
     _, _, _, ctl = ctx(args)
     for n, s in sorted(ctl.status().items()):
@@ -499,6 +519,9 @@ def main(argv=None) -> int:
     p = sub.add_parser("offline-watch")
     p.add_argument("--tag", default="offline")
     p.add_argument("--secs", type=float, default=40)
+    p = sub.add_parser("conflict")
+    p.add_argument("--zone", type=int, default=4)
+    p.add_argument("--offline", type=float, default=5, help="seconds the offline client stays away")
     p = sub.add_parser("watch")
     p.add_argument("--secs", type=float, default=15)
     p.add_argument("--mark", type=mark_arg)
@@ -518,7 +541,8 @@ def main(argv=None) -> int:
         sys.exit("ssh is needed for the six-machine demo")
     return {"setup": cmd_setup, "attach": cmd_attach, "load": cmd_load, "watch": cmd_watch, "status": cmd_status, "ctl": cmd_ctl,
             "coordinator": cmd_coordinator, "silenced": cmd_silenced, "recovery": cmd_recovery,
-            "preflight": cmd_preflight, "stop": cmd_stop, "offline-watch": cmd_offline_watch}[args.cmd](args)
+            "preflight": cmd_preflight, "stop": cmd_stop, "offline-watch": cmd_offline_watch,
+            "conflict": cmd_conflict}[args.cmd](args)
 
 
 def _term(*_):

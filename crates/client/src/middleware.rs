@@ -29,8 +29,8 @@ use proto::codec::{self, CodecError};
 use proto::config::{ClientCfg, Config};
 use proto::event::EventKind;
 use proto::{
-    ChangesSince, ClientId, ClientMsg, ClientReq, MAX_CHANGE_ITEMS, NodeId, Op, OpResult,
-    PROTOCOL_VERSION, Query, ReplyBody, ReqId, Request,
+    ChangesSince, ClaimItem, ClientId, ClientMsg, ClientReq, MAX_CHANGE_ITEMS, NodeId, Op,
+    OpResult, PROTOCOL_VERSION, Query, ReplyBody, ReqId, Request, Seq, Version,
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
@@ -415,6 +415,8 @@ impl Middleware {
                 .field("pages", s2.pages as u64)
                 .field("concurrent_updates", s2.concurrent_updates as u64)
                 .field("refused_on_replay", s2.refused_on_replay as u64)
+                .field("claims_reconciling", s2.claims_reconciling as u64)
+                .field("claims_refused", s2.claims_refused as u64)
                 .field("upto", s2.upto.0)
         });
         Ok(done)
@@ -489,18 +491,55 @@ impl Middleware {
                 add(&|s| s.obsolete_dropped += 1);
                 continue;
             }
+            // A speculative claim: did its item change since it was seen?
+            let changed = claim_of(&next.req.op).and_then(|(item, seen)| {
+                let now = lock(&m.cache).version_of(item.id())?;
+                Some(seen.is_some_and(|v| Version::from(now) != v))
+            });
             match self.replay(&next).await {
                 Ok(done) => {
                     pop();
                     add(&|s| s.replayed += 1);
-                    if let OpResult::Refused(why) = &done.result {
-                        add(&|s| s.refused_on_replay += 1);
-                        let why = why.clone();
-                        m.log_event(EventKind::Conflict, |e| {
-                            e.req(&id)
-                                .field("conflict_type", "refused_on_replay")
-                                .field("reason", why)
-                        });
+                    let claim = claim_of(&next.req.op);
+                    self.log_claim(&next.req, &done, "reconcile", changed);
+                    match (&done.result, claim) {
+                        (OpResult::Refused(why), Some((item, Some(_)))) => {
+                            add(&|s| {
+                                s.refused_on_replay += 1;
+                                s.claims_refused += 1;
+                            });
+                            let (why, item) = (why.clone(), item_name(item));
+                            m.log_event(EventKind::Conflict, |e| {
+                                e.req(&id)
+                                    .field("conflict_type", "speculative_refused")
+                                    .field("item", item)
+                                    .field("reason", why)
+                            });
+                        }
+                        // Not a claim, or an online claim queued after it
+                        // was sent.
+                        (OpResult::Refused(why), _) => {
+                            add(&|s| s.refused_on_replay += 1);
+                            let why = why.clone();
+                            m.log_event(EventKind::Conflict, |e| {
+                                e.req(&id)
+                                    .field("conflict_type", "refused_on_replay")
+                                    .field("reason", why)
+                            });
+                        }
+                        (OpResult::Reconciling(l), _) => {
+                            add(&|s| s.claims_reconciling += 1);
+                            let (item, other) =
+                                (item_name(l.item), l.reconciling_with.map(|o| o.to_string()));
+                            m.log_event(EventKind::Conflict, |e| {
+                                e.req(&id)
+                                    .field("conflict_type", "reconciling")
+                                    .field("item", item)
+                                    .field("lease", id.to_string())
+                                    .field("other", other)
+                            });
+                        }
+                        _ => {}
                     }
                 }
                 Err(SubmitError::Encode(e)) => {
@@ -616,11 +655,51 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// The item of a claim, and the version it was made against (`None`
+/// online); `None` for any other operation.
+pub fn claim_of(op: &Op) -> Option<(ClaimItem, Option<Version>)> {
+    match op {
+        Op::ClaimResource {
+            resource,
+            seen_version,
+            ..
+        } => Some((ClaimItem::Resource(*resource), *seen_version)),
+        Op::ClaimTask {
+            incident,
+            seen_version,
+            ..
+        } => Some((ClaimItem::Task(*incident), *seen_version)),
+        _ => None,
+    }
+}
+
+/// Makes a claim speculative, against `seen`, unless it already is.
+fn set_seen(op: &mut Op, seen: Version) {
+    if let Op::ClaimResource { seen_version, .. } | Op::ClaimTask { seen_version, .. } = op
+        && seen_version.is_none()
+    {
+        *seen_version = Some(seen);
+    }
+}
+
+/// `resource:<id>` or `task:<id>`, for event logs.
+pub fn item_name(item: ClaimItem) -> String {
+    match item {
+        ClaimItem::Resource(id) => format!("resource:{id}"),
+        ClaimItem::Task(id) => format!("task:{id}"),
+    }
+}
+
 pub fn op_name(op: &Op) -> &'static str {
     match op {
         Op::ReportIncident { .. } => "report_incident",
         Op::OfferResource { .. } => "offer_resource",
         Op::UpdateResource { .. } => "update_resource",
+        Op::ClaimResource { .. } => "claim_resource",
+        Op::ClaimTask { .. } => "claim_task",
+        Op::RenewLease { .. } => "renew_lease",
+        Op::ReleaseLease { .. } => "release_lease",
+        Op::ResolveReconciling { .. } => "resolve_reconciling",
         Op::Presence(p) => p.name(),
         Op::Query(_) => "query",
     }
@@ -781,6 +860,14 @@ impl Client {
         self.submit_tagged(op, scheduled, None).await
     }
 
+    /// Like [`Client::submit`], logged under `phase` instead of the
+    /// middleware's, so the analysis leaves it out of the workload's latency
+    /// and throughput: the load generator's own bookkeeping, such as an
+    /// owner looking for pairs in `Reconciling` (DL-090).
+    pub async fn submit_as(&self, op: Op, phase: &'static str) -> Result<Completed, SubmitError> {
+        self.submit_tagged(op, Instant::now(), Some(phase)).await
+    }
+
     /// `submit_at` with the event log's `phase` set to `phase` instead of
     /// the run's (the offline catch-up reads use `reconcile`).
     pub(crate) async fn submit_tagged(
@@ -831,7 +918,7 @@ impl Client {
             }
             // Offline, or reconnecting with older writes still to replay. If
             // the link came up meanwhile, it is sent below instead.
-            if self.queue(m, &ctx) {
+            if self.queue_as(m, &ctx, true) {
                 return Err(SubmitError::QueuedOffline { req: id });
             }
         }
@@ -846,10 +933,12 @@ impl Client {
                 // may not have reached the cloud: queue it under the same id
                 // (the replay is idempotent, I1), its number outstanding
                 // until then. If the link is already up again, send it again.
+                // A claim already sent stays an online claim: it may have
+                // been committed as one (DL-090).
                 (Err(SubmitError::WentOffline { .. }), Some(m))
                     if ctx.req.op.is_write() && !matches!(ctx.req.op, Op::Presence(_)) =>
                 {
-                    if self.queue(m, &ctx) {
+                    if self.queue_as(m, &ctx, false) {
                         return Err(SubmitError::QueuedOffline { req: id });
                     }
                 }
@@ -863,6 +952,7 @@ impl Client {
                     .retries
                     .fetch_add(u64::from(c.attempts - 1), Ordering::Relaxed);
                 complete();
+                self.mw.log_claim(&ctx.req, &c, ctx.phase, None);
                 Ok(c)
             }
             Err(e @ SubmitError::GaveUp { attempts, .. }) => {
@@ -894,12 +984,26 @@ impl Client {
 
     /// Puts a write in the outbox, keeping its sequence number outstanding;
     /// false if the link is up again and nothing was queued.
-    fn queue(&self, m: &OfflineManager, ctx: &ReqCtx) -> bool {
-        let base = lock(&m.cache).upto;
-        m.enqueue(
-            Queued::new(ctx.req.clone(), base, self.acks.clone()),
-            ctx.op,
-        )
+    ///
+    /// A claim made while the link is down is speculative (DL-090): it
+    /// carries the version of its item in the cache, 0 if the cache does not
+    /// hold it, and is labelled as such in its `offline_queued` event.
+    /// A claim that was already sent once is queued as it was sent
+    /// (`speculative` false).
+    fn queue_as(&self, m: &OfflineManager, ctx: &ReqCtx, speculative: bool) -> bool {
+        let mut req = ctx.req.clone();
+        let base = {
+            let cache = lock(&m.cache);
+            if let Some(item) = claim_of(&req.op)
+                .map(|(item, _)| item)
+                .filter(|_| speculative)
+            {
+                let seen = Version::from(cache.version_of(item.id()).unwrap_or(Seq(0)));
+                set_seen(&mut req.op, seen);
+            }
+            cache.upto
+        };
+        m.enqueue(Queued::new(req, base, self.acks.clone()), ctx.op)
     }
 
     /// The local cache's answer to a read made while offline.
@@ -1024,6 +1128,69 @@ impl Middleware {
         codec::encode_frame(self.0.net.format(), &msg)
             .map(Arc::from)
             .map_err(SubmitError::Encode)
+    }
+
+    /// The `lease_claim` event for a claim, renewal, release or resolution
+    /// that was answered (DL-090); nothing for other operations.
+    /// `version_changed` is known only for a speculative claim replayed on
+    /// reconnection.
+    fn log_claim(
+        &self,
+        req: &Request,
+        done: &Completed,
+        phase: &str,
+        version_changed: Option<bool>,
+    ) {
+        let item = match &req.op {
+            Op::ClaimResource { .. } | Op::ClaimTask { .. } => claim_of(&req.op).map(|(i, _)| i),
+            Op::RenewLease { .. } | Op::ReleaseLease { .. } | Op::ResolveReconciling { .. } => None,
+            _ => return,
+        };
+        let Some(log) = &self.0.log else { return };
+        let speculative = claim_of(&req.op).is_some_and(|(_, seen)| seen.is_some());
+        let (outcome, lease) = match &done.result {
+            OpResult::Claimed(l) => ("claimed", Some(l)),
+            OpResult::Reconciling(l) => ("reconciling", Some(l)),
+            OpResult::Refused(_) => ("refused", None),
+            OpResult::Released(_) => ("released", None),
+            _ => ("accepted", None),
+        };
+        let item = item.or(lease.map(|l| l.item));
+        let mut ev = log
+            .event(EventKind::LeaseClaim)
+            .req(&req.id)
+            .field("op", op_name(&req.op))
+            .field("outcome", outcome)
+            .field("speculative", speculative)
+            .field("latency_us", done.latency.as_micros() as u64)
+            .field("phase", phase.to_owned());
+        if let Some(item) = item {
+            ev = ev.field("item", item_name(item));
+        }
+        if let Some(l) = lease {
+            ev = ev
+                .field("lease", l.id.to_string())
+                .field("expires_at_ms", l.expires_at_ms)
+                .field("claimed_at_ms", l.claimed_at_ms);
+            if let Some(o) = l.reconciling_with {
+                ev = ev.field("other", o.to_string());
+            }
+        }
+        if let (Op::ReleaseLease { lease }, OpResult::Released(to)) = (&req.op, &done.result) {
+            ev = ev.field("lease", lease.to_string());
+            if let Some(to) = to {
+                ev = ev
+                    .field("item", item_name(to.item))
+                    .field("other", to.id.to_string());
+            }
+        }
+        if let Some(c) = version_changed {
+            ev = ev.field("version_changed", c);
+        }
+        if let OpResult::Refused(why) = &done.result {
+            ev = ev.field("reason", why.clone());
+        }
+        log.emit(ev);
     }
 
     fn log_send(&self, ctx: &ReqCtx, attempt: u32) {

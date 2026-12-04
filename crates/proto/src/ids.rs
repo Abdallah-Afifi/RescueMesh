@@ -62,6 +62,8 @@ impl fmt::Display for ReqId {
 pub type IncidentId = ReqId;
 /// A resource offer is identified by the request that created it.
 pub type ResourceId = ReqId;
+/// A lease is identified by the request that claimed it.
+pub type LeaseId = ReqId;
 
 macro_rules! counter {
     ($(#[$doc:meta])* $name:ident) => {

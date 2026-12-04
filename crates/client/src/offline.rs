@@ -41,8 +41,8 @@ use crate::eventlog::EventLog;
 use crate::middleware::AckTracker;
 use proto::event::{Event, EventKind};
 use proto::{
-    Assignment, Changes, Incident, IncidentId, IncidentStatus, Op, OpResult, Query, Request,
-    ResourceId, ResourceOffer, Seq, ZoneId,
+    Assignment, Changes, ClaimItem, Incident, IncidentId, IncidentStatus, Lease, LeaseId, Op,
+    OpResult, Query, Request, ResourceId, ResourceOffer, Seq, ZoneId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -187,9 +187,36 @@ pub struct Cache {
     pub incidents: BTreeMap<IncidentId, (Incident, Seq)>,
     pub resources: BTreeMap<ResourceId, (ResourceOffer, Seq)>,
     pub assignments: BTreeMap<(IncidentId, ResourceId), (Assignment, Seq)>,
+    /// Leases on the zones' items (DL-090). The catch-up lists a lease as
+    /// last written, not when it was released or resolved away, so a copy
+    /// here may outlive its lease until its expiry: best effort.
+    pub leases: BTreeMap<LeaseId, (Lease, Seq)>,
 }
 
 impl Cache {
+    /// `l` as of `now`: out of `Reconciling` unless its pair is still live
+    /// here, as the cloud answers (`incident::claims::as_of`).
+    fn lease_as_of(&self, l: &Lease, now: u64) -> Lease {
+        let mut l = l.clone();
+        let paired = l
+            .reconciling_with
+            .and_then(|o| self.leases.get(&o))
+            .is_some_and(|(o, _)| o.expires_at_ms > now && o.reconciling_with == Some(l.id));
+        if !paired {
+            l.reconciling_with = None;
+        }
+        l
+    }
+
+    /// The live leases on `item` in the cache, as of `now`.
+    pub fn claims(&self, item: ClaimItem, now: u64) -> Vec<Lease> {
+        self.leases
+            .values()
+            .filter(|(l, _)| l.item == item && l.expires_at_ms > now)
+            .map(|(l, _)| self.lease_as_of(l, now))
+            .collect()
+    }
+
     /// Applies one catch-up answer. Returns the number of items it carried.
     pub fn apply(&mut self, c: &Changes) -> usize {
         for (i, at) in &c.incidents {
@@ -202,11 +229,15 @@ impl Cache {
             self.assignments
                 .insert((a.incident, a.resource), (a.clone(), *at));
         }
+        for (l, at) in &c.leases {
+            self.leases.insert(l.id, (l.clone(), *at));
+        }
         self.upto = self.upto.max(c.upto);
-        c.incidents.len() + c.resources.len() + c.assignments.len()
+        c.incidents.len() + c.resources.len() + c.assignments.len() + c.leases.len()
     }
 
-    /// The log position of `id`'s last write, if cached.
+    /// The log position of the last write to a cached resource or incident:
+    /// its version (`Version::from`).
     pub fn version_of(&self, id: ResourceId) -> Option<Seq> {
         self.resources
             .get(&id)
@@ -248,6 +279,17 @@ impl Cache {
                 r.available = r.available.saturating_add(freed);
                 OpResult::Resource(Some(r))
             }),
+            Query::Lease(id) => self.leases.get(id).map(|(l, _)| {
+                OpResult::Lease((l.expires_at_ms > now).then(|| self.lease_as_of(l, now)))
+            }),
+            // Only for an item the cache holds: an unknown one may simply
+            // not be cached, and "no claims" would be a guess.
+            Query::Claims(item)
+                if self.resources.contains_key(&item.id())
+                    || self.incidents.contains_key(&item.id()) =>
+            {
+                Some(OpResult::Leases(self.claims(*item, now)))
+            }
             _ => None,
         }
     }
@@ -260,10 +302,11 @@ impl Cache {
             .retain(|_, (i, _)| i.reported_at_ms.saturating_add(i.ttl_ms) > cut);
         self.resources.retain(|_, (r, _)| r.expires_at_ms > cut);
         self.assignments.retain(|_, (a, _)| a.expires_at_ms > cut);
+        self.leases.retain(|_, (l, _)| l.expires_at_ms > cut);
     }
 
     pub fn len(&self) -> usize {
-        self.incidents.len() + self.resources.len() + self.assignments.len()
+        self.incidents.len() + self.resources.len() + self.assignments.len() + self.leases.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -291,6 +334,10 @@ pub struct ReconcileStats {
     pub pages: usize,
     pub concurrent_updates: usize,
     pub refused_on_replay: usize,
+    /// Speculative claims (DL-090) whose replay moved their item into
+    /// `Reconciling`, and those refused (also in `refused_on_replay`).
+    pub claims_reconciling: usize,
+    pub claims_refused: usize,
     pub upto: Seq,
 }
 
@@ -371,6 +418,11 @@ impl OfflineManager {
                 Err(now) => cur = now,
             }
         }
+    }
+
+    /// Reads the local cache.
+    pub fn with_cache<R>(&self, f: impl FnOnce(&Cache) -> R) -> R {
+        f(&lock(&self.cache))
     }
 
     pub fn zones(&self) -> &BTreeSet<ZoneId> {
@@ -616,6 +668,7 @@ mod tests {
             incidents: vec![(inc.clone(), Seq(7))],
             resources: vec![],
             assignments: vec![],
+            leases: vec![],
             upto: Seq(9),
             complete: true,
         });
@@ -624,6 +677,17 @@ mod tests {
         assert_eq!(
             c.answer(&Query::IncidentsInZone(ZoneId(2)), &zones, 5_000),
             Some(OpResult::Incidents(vec![inc.clone()]))
+        );
+        // Claims on an item the cache does not hold: a miss, not "none".
+        let unknown = proto::ClaimItem::Task(IncidentId {
+            client: id.client,
+            incarnation: id.incarnation,
+            seq: id.seq + 1,
+        });
+        assert_eq!(c.answer(&Query::Claims(unknown), &zones, 5_000), None);
+        assert_eq!(
+            c.answer(&Query::Claims(proto::ClaimItem::Task(id)), &zones, 5_000),
+            Some(OpResult::Leases(vec![]))
         );
         assert_eq!(
             c.answer(&Query::IncidentsInZone(ZoneId(3)), &zones, 5_000),

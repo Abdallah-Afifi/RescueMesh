@@ -86,6 +86,7 @@ impl Node {
                 Write::PutIncident(i) => Some(i.id),
                 Write::PutResource(r) => Some(r.id),
                 Write::PutAssignment(_) | Write::Presence(_) => None,
+                Write::PutLease(_) | Write::DeleteLease(_) => None,
             };
             if let Some(id) = id {
                 self.versions.insert(id, Version(self.seq));
@@ -245,6 +246,8 @@ fn a_report_writes_only_its_own_incident_and_resource() {
             Write::PutResource(r) => assert_eq!(r.id, rid(2, 1)),
             Write::PutAssignment(a) => assert_eq!(a.incident, new),
             Write::Presence(p) => panic!("the incident planner wrote presence: {p:?}"),
+            Write::PutLease(l) => panic!("a report wrote a lease: {l:?}"),
+            Write::DeleteLease(l) => panic!("a report ended a lease: {l}"),
         }
     }
 }

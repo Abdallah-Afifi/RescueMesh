@@ -25,11 +25,12 @@
 //! design log DL-082). Each live item has exactly one place in it, so it
 //! grows with the state, not with the log.
 
-use crate::planner::{expiry, release_expired};
+use crate::claims;
+use crate::planner::{expiry, plan_time, release_expired};
 use proto::{
-    Assignment, Changes, ChangesSince, Entry, EntryKind, Incident, IncidentId, IncidentStatus,
-    MAX_CHANGE_ITEMS, MAX_CHANGE_ZONES, OpResult, Query, Request, ResourceId, Seq, Snapshot,
-    StateMachine, Version, Write, ZoneId,
+    Assignment, Changes, ChangesSince, ClaimItem, Entry, EntryKind, Incident, IncidentId,
+    IncidentStatus, LeaseId, MAX_CHANGE_ITEMS, MAX_CHANGE_ZONES, OpResult, Query, Request,
+    ResourceId, Seq, Snapshot, StateMachine, Version, Write, ZoneId,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -55,6 +56,8 @@ enum Item {
     Incident(IncidentId),
     Resource(ResourceId),
     Assignment(IncidentId, ResourceId),
+    /// In its item's zone (DL-090).
+    Lease(LeaseId),
 }
 
 /// Where each live item was last written, by zone and log position, for
@@ -170,15 +173,16 @@ impl State {
         &self.assignments
     }
 
-    /// Items in the change index; equal to the live incidents, resources
-    /// and assignments it covers (tests check this).
+    /// Items in the change index; equal to the live incidents, resources,
+    /// assignments and leases it covers (tests check this).
     pub fn indexed_changes(&self) -> usize {
         self.changes.len()
     }
 
-    /// Every incident and resource in `q.zones`, and every assignment to an
-    /// incident in them, last written after `q.after`, in log order, as seen
-    /// at `now` (like the other queries). The answer stops after the first
+    /// Every incident and resource in `q.zones`, every assignment to an
+    /// incident in them and every lease on an item in them, last written
+    /// after `q.after`, in log order, as seen at `now` (like the other
+    /// queries). The answer stops after the first
     /// log position that brings it to `q.limit` items, never inside one
     /// position, so `upto` is exact: everything up to it is in the answer
     /// and nothing after it is.
@@ -226,6 +230,7 @@ impl State {
             incidents: Vec::new(),
             resources: Vec::new(),
             assignments: Vec::new(),
+            leases: Vec::new(),
             // A complete answer is current to everything this node applied.
             // Never behind `after`: a client that already saw a later
             // position from another node must not be sent backwards.
@@ -253,12 +258,17 @@ impl State {
                         out.assignments.push((a.clone(), at));
                     }
                 }
+                Item::Lease(id) => {
+                    if let Some((l, _)) = self.snap.leases.get(&id) {
+                        out.leases.push((l.clone(), at));
+                    }
+                }
             }
         }
         out
     }
 
-    /// Drops incidents, assignments and resources that expired more than
+    /// Drops incidents, assignments, resources and leases that expired more than
     /// [`PRUNE_SLACK_MS`] before the latest committed client timestamp.
     /// Resource holds are never touched here: their units go back only in
     /// a plan's writes (see `planner`), and a pruned resource takes its holds
@@ -276,7 +286,12 @@ impl State {
                 .snap
                 .resources
                 .values()
-                .any(|(r, _)| r.expires_at_ms <= cut);
+                .any(|(r, _)| r.expires_at_ms <= cut)
+            || self
+                .snap
+                .leases
+                .values()
+                .any(|(l, _)| l.expires_at_ms <= cut);
         let changes = &mut self.changes;
         if stale {
             let s = Arc::make_mut(&mut self.snap);
@@ -286,6 +301,14 @@ impl State {
                 let keep = r.expires_at_ms > cut;
                 if !keep {
                     changes.forget(Item::Resource(*id));
+                }
+                keep
+            });
+            // A lease never outlives its item, so none outlives a pruned one.
+            s.leases.retain(|id, (l, _)| {
+                let keep = l.expires_at_ms > cut;
+                if !keep {
+                    changes.forget(Item::Lease(*id));
                 }
                 keep
             });
@@ -365,6 +388,35 @@ impl StateMachine for State {
                         self.assignments.insert((a.incident, a.resource), a.clone());
                         assigned.push((a.incident, a.resource));
                     }
+                    // Ended by the last prune's cut: a plan from before it.
+                    Write::PutLease(l) if l.expires_at_ms <= cut => {
+                        stamp = stamp.max(l.requested_at_ms);
+                    }
+                    Write::PutLease(l) => {
+                        stamp = stamp.max(l.requested_at_ms);
+                        let mut l = l.clone();
+                        // Granted by this entry, unless it was granted before.
+                        l.granted_at = s
+                            .leases
+                            .get(&l.id)
+                            .map_or(version, |(old, _)| old.granted_at);
+                        // The item is written earlier in the same entry or
+                        // is already known; a task's incident may no longer
+                        // be open, so it is looked up in the full state.
+                        let zone = match l.item {
+                            ClaimItem::Resource(r) => s.resources.get(&r).map(|(r, _)| r.zone),
+                            ClaimItem::Task(i) => self.incidents.get(&i).map(|i| i.zone),
+                        };
+                        match zone {
+                            Some(z) => self.changes.record(Item::Lease(l.id), z, entry.seq),
+                            None => self.changes.forget(Item::Lease(l.id)),
+                        }
+                        s.leases.insert(l.id, (l, version));
+                    }
+                    Write::DeleteLease(id) => {
+                        s.leases.remove(id);
+                        self.changes.forget(Item::Lease(*id));
+                    }
                     Write::Presence(_) => {}
                 }
             }
@@ -404,6 +456,7 @@ impl StateMachine for State {
             .get(&id)
             .map(|(_, v)| *v)
             .or_else(|| s.incidents.get(&id).map(|(_, v)| *v))
+            .or_else(|| s.leases.get(&id).map(|(_, v)| *v))
     }
 
     fn applied(&self) -> Seq {
@@ -413,7 +466,9 @@ impl StateMachine for State {
     /// Answers as of the request's own timestamp: an incident past its TTL is
     /// `Expired`, a zone lists only incidents still live, and a resource
     /// shows the units free at that time, expired holds released. An
-    /// incident or resource already pruned is unknown (`None`).
+    /// incident or resource already pruned is unknown (`None`). Leases are
+    /// judged at `plan_time` of that timestamp instead, as plans judge them
+    /// (`claims`, DL-090).
     fn query(&self, req: &Request) -> OpResult {
         let now = req.sent_at_ms;
         match &req.op {
@@ -436,6 +491,28 @@ impl StateMachine for State {
                     .get(id)
                     .map(|(r, _)| release_expired(r.clone(), now)),
             ),
+            // Leases are judged at a plan's kind of time, so a query and a
+            // plan agree on which are live even while the committed clock
+            // lags (`claims`, DL-090).
+            proto::Op::Query(Query::Lease(id)) => {
+                let now = plan_time(&self.snap, now);
+                OpResult::Lease(
+                    self.snap
+                        .leases
+                        .get(id)
+                        .filter(|(l, _)| claims::live(l, now))
+                        .map(|(l, _)| claims::as_of(&self.snap, l, now)),
+                )
+            }
+            proto::Op::Query(Query::Claims(item)) => {
+                let now = plan_time(&self.snap, now);
+                OpResult::Leases(
+                    claims::leases_on(&self.snap, *item, now)
+                        .into_iter()
+                        .map(|(l, _)| claims::as_of(&self.snap, l, now))
+                        .collect(),
+                )
+            }
             proto::Op::Query(Query::ChangesSince(q)) => {
                 let distinct: BTreeSet<ZoneId> = q.zones.iter().copied().collect();
                 if distinct.len() > MAX_CHANGE_ZONES {

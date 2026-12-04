@@ -105,6 +105,9 @@ pub fn request_id(n: u64) -> ReqId {
 }
 
 #[derive(Debug)]
+// A test harness's queue entry; a node message is large since claims
+// (DL-090) put a lease in a reply, and boxing it here buys nothing.
+#[allow(clippy::large_enum_variant)]
 enum Packet {
     Msg {
         from: NodeId,

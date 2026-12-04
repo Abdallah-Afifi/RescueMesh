@@ -6,7 +6,8 @@
 //! ```
 //!
 //! `run` starts the worker processes itself; `worker` is the hidden
-//! subcommand it starts them with.
+//! subcommand it starts them with. `conflict` is demo step 9, a scripted
+//! conflicting claim (DL-090).
 
 use clap::{Parser, Subcommand};
 use loadgen::frontend::{self, FrontendArgs};
@@ -38,6 +39,20 @@ enum Cmd {
         start_at_ms: Option<u64>,
         #[command(flatten)]
         params: LoadParams,
+    },
+    /// Demo step 9: two clients claim one generator, one of them offline;
+    /// narrated as it happens.
+    Conflict {
+        #[arg(long)]
+        config: PathBuf,
+        /// Number of this client machine.
+        #[arg(long, default_value_t = 1)]
+        machine: u16,
+        #[arg(long, default_value_t = 4)]
+        zone: u16,
+        /// How long the offline client stays away after the others claim.
+        #[arg(long, default_value_t = 5.0)]
+        offline_secs: f64,
     },
     /// One client process. Started by `run`; not meant to be run by hand.
     #[command(hide = true)]
@@ -81,6 +96,23 @@ async fn main() -> ExitCode {
             .map(|_| ())
             .map_err(|e| e.to_string()),
             Err(e) => Err(e),
+        },
+        Cmd::Conflict {
+            config,
+            machine,
+            zone,
+            offline_secs,
+        } => match Config::load(&config) {
+            Ok(cfg) => {
+                loadgen::conflict::run(loadgen::conflict::ConflictArgs {
+                    cfg,
+                    machine,
+                    zone,
+                    offline_secs,
+                })
+                .await
+            }
+            Err(e) => Err(e.to_string()),
         },
         Cmd::Worker {
             config,

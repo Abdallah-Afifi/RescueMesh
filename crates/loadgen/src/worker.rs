@@ -15,17 +15,18 @@
 use crate::params::{LoadParams, Mode};
 use crate::sampler::ProcSampler;
 use crate::summary::{Counts, WorkerSummary};
-use crate::workload::{Kind, Mix, UserGen};
+use crate::workload::{Kind, Mix, Targets, UserGen};
 use client::hist::LatencyHist;
 use client::offline::OfflineManager;
 use client::rng::{Rng, seed_from};
 use client::{Client, EventLog, Middleware, Phase, SubmitError, fresh_incarnation, now_ms};
 use proto::config::Config;
 use proto::event::EventKind;
-use proto::{ClientId, Op, OpResult, ZoneId};
+use proto::{ClaimItem, ClientId, IncidentStatus, Op, OpResult, ZoneId};
+use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::time::{self, Instant};
 
@@ -76,6 +77,8 @@ struct Run {
     total: AtomicCounts,
     measure: AtomicCounts,
     hist: Mutex<LatencyHist>,
+    /// What claims aim at, refreshed from the cache (DL-090).
+    targets: RwLock<Targets>,
 }
 
 impl Run {
@@ -95,8 +98,12 @@ struct User {
 }
 
 impl User {
-    fn next(&self) -> (Op, Kind) {
-        self.ops.lock().unwrap_or_else(|e| e.into_inner()).next_op()
+    fn next(&self, run: &Run) -> (Op, Kind) {
+        let targets = run.targets.read().unwrap_or_else(|e| e.into_inner());
+        self.ops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .next_op(&targets, now_ms())
     }
 }
 
@@ -124,10 +131,11 @@ async fn issue(
             if matches!(done.result, OpResult::Refused(_)) {
                 run.bump(measuring, Field::Refused, 1);
             } else {
-                user.ops
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .note(kind, done.req);
+                user.ops.lock().unwrap_or_else(|e| e.into_inner()).note(
+                    kind,
+                    done.req,
+                    &done.result,
+                );
             }
             if measuring {
                 run.hist
@@ -161,7 +169,7 @@ async fn closed_user(run: Arc<Run>, mw: Middleware, user: Arc<User>, think_ms: u
     // Spread the users' first requests over a second instead of one burst.
     time::sleep(Duration::from_millis(rng.below(1000))).await;
     while !run.end_gen.load(Ordering::Relaxed) {
-        let (op, kind) = user.next();
+        let (op, kind) = user.next(&run);
         run.inflight.fetch_add(1, Ordering::Relaxed);
         issue(&run, &mw, &user, op, kind, None).await;
         run.inflight.fetch_sub(1, Ordering::Relaxed);
@@ -199,7 +207,7 @@ async fn open_loop(
                 run.bump(measuring, Field::Dropped, 1);
             } else {
                 let user = users[turn % users.len()].clone();
-                let (op, kind) = user.next();
+                let (op, kind) = user.next(&run);
                 run.inflight.fetch_add(1, Ordering::Relaxed);
                 let (run, mw) = (run.clone(), mw.clone());
                 let scheduled = next;
@@ -216,17 +224,86 @@ async fn open_loop(
     }
 }
 
+/// The claim targets (DL-090) in a cache: the `k` resources with free units
+/// and open incidents with no live lease that come first in an order every
+/// process shares (a hash of the id, so their owners are spread over the
+/// processes), and that will not expire within `margin_ms`. Users claim what
+/// looks free to them; conflicts come from what changed since they looked.
+fn refresh_targets(m: &OfflineManager, k: usize, margin_ms: u64) -> Targets {
+    let now = now_ms();
+    let until = now.saturating_add(margin_ms);
+    let key = |id: &proto::ReqId| {
+        seed_from(&[
+            u64::from(id.client.machine),
+            u64::from(id.client.process),
+            u64::from(id.client.user),
+            u64::from(id.incarnation),
+            id.seq,
+        ])
+    };
+    let first = |mut ids: Vec<proto::ReqId>| {
+        ids.sort_by_key(|id| (key(id), *id));
+        ids.truncate(k);
+        ids
+    };
+    m.with_cache(|c| {
+        let free = |r: &proto::ResourceOffer| {
+            let back: u32 = r
+                .holds
+                .iter()
+                .filter(|h| h.expires_at_ms <= now)
+                .map(|h| h.units)
+                .sum();
+            r.available + back > 0
+        };
+        Targets {
+            resources: first(
+                c.resources
+                    .values()
+                    .filter(|(r, _)| r.expires_at_ms > until && free(r))
+                    .map(|(r, _)| r.id)
+                    .collect(),
+            ),
+            tasks: first(
+                c.incidents
+                    .values()
+                    .filter(|(i, _)| {
+                        i.status == IncidentStatus::Open
+                            && i.reported_at_ms.saturating_add(i.ttl_ms) > until
+                            && c.claims(ClaimItem::Task(i.id), now).is_empty()
+                    })
+                    .map(|(i, _)| i.id)
+                    .collect(),
+            ),
+        }
+    })
+}
+
 /// This process's offline episodes (DL-087): while online, keep the cache
 /// current; at each episode take the link down for `offline_secs`, then
 /// reconnect, retrying once a second until the cloud answers. At the end of
 /// the load, a process still offline reconnects so its outbox is replayed.
+/// A process that does not go offline (`goes_offline` false) only keeps its
+/// cache, and with it the claim targets, current.
 async fn offline_loop(
     mw: Middleware,
     reader: Arc<Client>,
     run: Arc<Run>,
     params: crate::params::LoadParams,
+    goes_offline: bool,
     mut rng: Rng,
 ) {
+    let refresh = |mw: &Middleware, run: &Run| {
+        if let Some(m) = mw.offline_manager() {
+            let t = refresh_targets(
+                &m,
+                params.claim_targets,
+                (params.claim_lease_secs * 1_000.0) as u64,
+            );
+            *run.targets.write().unwrap_or_else(|e| e.into_inner()) = t;
+        }
+    };
+    refresh(&mw, &run);
     let every = params.offline_every_secs;
     let gap = |rng: &mut Rng| {
         (every > 0.0).then(|| Instant::now() + Duration::from_secs_f64(rng.exp(every)))
@@ -234,7 +311,7 @@ async fn offline_loop(
     let first = params
         .offline_first_secs
         .unwrap_or_else(|| if every > 0.0 { rng.exp(every) } else { 0.0 });
-    let mut next_off = Some(Instant::now() + Duration::from_secs_f64(first));
+    let mut next_off = goes_offline.then(|| Instant::now() + Duration::from_secs_f64(first));
     let sync = Duration::from_secs_f64(params.cache_sync_secs);
     let mut next_sync = Instant::now() + sync;
     let reconnect = |mw: Middleware, reader: Arc<Client>| async move {
@@ -248,13 +325,16 @@ async fn offline_loop(
     while !run.end_gen.load(Ordering::Relaxed) {
         let now = Instant::now();
         if now >= next_sync {
-            let _ = mw.sync_cache(&reader).await;
+            if mw.sync_cache(&reader).await.is_ok() {
+                refresh(&mw, &run);
+            }
             next_sync = Instant::now() + sync;
         }
         if next_off.is_some_and(|t| now >= t) {
             mw.go_offline();
             time::sleep(Duration::from_secs_f64(params.offline_secs)).await;
             reconnect(mw.clone(), reader.clone()).await;
+            refresh(&mw, &run);
             next_off = gap(&mut rng);
             next_sync = Instant::now() + sync;
         }
@@ -266,6 +346,77 @@ async fn offline_loop(
     }
     if mw.is_offline() {
         reconnect(mw, reader).await;
+    }
+}
+
+/// The owners' side of `Reconciling` (DL-090): every `every`, find in the
+/// process's cache (brought up to date every `--cache-sync-secs`, leases
+/// included) the pairs on items that users of this process own, and resolve
+/// each for the earlier claim, which acted on the state as it was; the
+/// later one, made offline, did not. Logs a `lease_resolved` event. Skipped
+/// while the process is offline: the pair waits, or expires. A pair that
+/// ended meanwhile is refused, harmlessly.
+async fn resolve_loop(
+    mw: Middleware,
+    owners: BTreeMap<ClientId, Arc<User>>,
+    run: Arc<Run>,
+    log: Arc<EventLog>,
+    every: Duration,
+) {
+    // Pairs already answered (resolved, or refused because they had ended),
+    // until they expire; one that could not be sent is tried again.
+    let mut done: BTreeMap<(proto::LeaseId, proto::LeaseId), u64> = BTreeMap::new();
+    while !run.end_gen.load(Ordering::Relaxed) {
+        time::sleep(every).await;
+        let Some(m) = mw.offline_manager() else {
+            return;
+        };
+        if mw.is_offline() {
+            continue;
+        }
+        let now = now_ms();
+        done.retain(|_, until| *until > now);
+        let pairs: Vec<(proto::Lease, proto::Lease)> = m.with_cache(|c| {
+            c.leases
+                .values()
+                .filter(|(a, _)| owners.contains_key(&a.owner) && a.expires_at_ms > now)
+                .filter_map(|(a, _)| {
+                    let (b, _) = c.leases.get(&a.reconciling_with?)?;
+                    (a.id < b.id && b.reconciling_with == Some(a.id) && b.expires_at_ms > now)
+                        .then(|| (a.clone(), b.clone()))
+                })
+                .collect()
+        });
+        for (a, b) in pairs {
+            if done.contains_key(&(a.id, b.id)) {
+                continue;
+            }
+            let Some(owner) = owners.get(&a.owner) else {
+                continue;
+            };
+            let (keep, drop) = if (a.claimed_at_ms, a.id) <= (b.claimed_at_ms, b.id) {
+                (&a, &b)
+            } else {
+                (&b, &a)
+            };
+            let op = Op::ResolveReconciling {
+                keep: keep.id,
+                drop: drop.id,
+            };
+            let Ok(r) = owner.client.submit_as(op, "background").await else {
+                continue;
+            };
+            done.insert((a.id, b.id), a.expires_at_ms.max(b.expires_at_ms));
+            if let OpResult::Claimed(_) = r.result {
+                log.emit(
+                    log.event(EventKind::LeaseResolved)
+                        .field("item", client::item_name(a.item))
+                        .field("keep", keep.id.to_string())
+                        .field("drop", drop.id.to_string())
+                        .field("kept_speculative", keep.speculative()),
+                );
+            }
+        }
     }
 }
 
@@ -344,6 +495,7 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
         total: AtomicCounts::default(),
         measure: AtomicCounts::default(),
         hist: Mutex::new(LatencyHist::new()),
+        targets: RwLock::new(Targets::default()),
     });
     let users: Vec<Arc<User>> = (0..params.users)
         .map(|u| {
@@ -354,7 +506,10 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
             };
             Arc::new(User {
                 client: Arc::new(mw.client(id)),
-                ops: Mutex::new(UserGen::new(params.seed, id, cfg.planner.zones, mix)),
+                ops: Mutex::new(
+                    UserGen::new(params.seed, id, cfg.planner.zones, mix)
+                        .with_claim_lease((params.claim_lease_secs * 1_000.0) as u64),
+                ),
             })
         })
         .collect();
@@ -379,7 +534,9 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
 
     // Phase 2 offline episodes (DL-087): this process's offline state, and a
     // client used only to bring its cache up to date.
-    let offline = (params.offline_secs > 0.0).then(|| {
+    // Claims (DL-090) need the cache too, for their targets and for the
+    // version a claim made offline carries.
+    let offline = (params.offline_secs > 0.0 || mix.claims()).then(|| {
         let zones = (0..cfg.planner.zones.min(proto::MAX_CHANGE_ZONES as u16)).map(ZoneId);
         let path = log
             .path()
@@ -480,14 +637,30 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
             u64::from(process),
             0x0FF1,
         ]));
+        let goes_offline =
+            params.offline_secs > 0.0 && params.offline_processes.is_none_or(|n| process < n);
         tokio::spawn(offline_loop(
             mw.clone(),
             reader,
             run.clone(),
             params.clone(),
+            goes_offline,
             rng,
         ))
     });
+    let resolve_task = match (&offline, mix.claims()) {
+        (Some(_), true) => {
+            let owners = users.iter().map(|u| (u.client.id(), u.clone())).collect();
+            Some(tokio::spawn(resolve_loop(
+                mw.clone(),
+                owners,
+                run.clone(),
+                log.clone(),
+                Duration::from_secs_f64(params.resolve_every_secs),
+            )))
+        }
+        _ => None,
+    };
 
     let drain = Duration::from_secs(params.drain_secs);
     match params.mode {
@@ -570,6 +743,9 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
             // its refresher (which holds only a weak reference).
             t.abort();
         }
+    }
+    if let Some(t) = resolve_task {
+        t.abort();
     }
     phases.abort();
     sampler.abort();

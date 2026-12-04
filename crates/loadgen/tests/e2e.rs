@@ -26,6 +26,10 @@ fn params(mode: Mode) -> LoadParams {
         offline_every_secs: 0.0,
         offline_first_secs: None,
         cache_sync_secs: 2.0,
+        offline_processes: None,
+        claim_targets: 8,
+        claim_lease_secs: 10.0,
+        resolve_every_secs: 2.0,
     }
 }
 

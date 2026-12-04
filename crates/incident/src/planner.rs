@@ -1006,6 +1006,11 @@ impl Planner for IncidentPlanner {
                     result: OpResult::Accepted,
                 }
             }
+            // Claims and leases (Phase 2, DL-090): `crate::claims`.
+            Op::ClaimResource { .. } | Op::ClaimTask { .. } => crate::claims::claim(snap, req, now),
+            Op::RenewLease { .. } => crate::claims::renew(snap, req, now),
+            Op::ReleaseLease { .. } => crate::claims::release(snap, req, now),
+            Op::ResolveReconciling { .. } => crate::claims::resolve(snap, req, now),
             Op::Query(_) => refused("queries are answered from applied state"),
             // Routed to the directory's planner (`directory::WithPresence`).
             Op::Presence(_) => refused("presence is planned by the directory"),

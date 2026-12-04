@@ -217,7 +217,7 @@ Still open, waiting on the instructor:
 
 ## 14. Phase 2 additions (implemented)
 
-Wire format `PROTOCOL_VERSION` 4: the presence and catch-up types change the encoding, so a Phase 1 binary refuses Phase 2 frames instead of misreading them.
+Wire format `PROTOCOL_VERSION` 5: the presence, catch-up and claim types change the encoding, so a Phase 1 binary, or one from before claims (version 4), refuses these frames instead of misreading them.
 
 **Presence operations** (`Op::Presence`: register, refresh, move, deregister; DL-078 to DL-081, DL-085).
 - They take the write path of Section 5.3 unchanged: multicast `REQ`, MWBE claim, `PROPOSE` with an empty read set, `APPEND`, commit, reply `Committed`. The client's timeouts, retries with backoff and jitter, and `reqID` duplicate suppression (I1) are those of Phase 1 (DL-041).
@@ -228,6 +228,12 @@ Wire format `PROTOCOL_VERSION` 4: the presence and catch-up types change the enc
 **Discovery queries** (`Query::Presence`): answered by one ACTIVE node from applied state at the query's timestamp, like every read (DL-019, DL-077). At most `presence.max_answer` records; the answer says how many matched and which log position it reflects.
 
 **Catch-up read** (`Query::ChangesSince { zones, after, limit }`, DL-082): every incident and resource in `zones`, and every assignment to an incident in them, written after `after`, up to and including `upto`. If `complete` is false, the client asks again at once from `upto`. At most 64 zones and 1,000 items per answer.
+
+**Claims and leases** (DL-089, DL-090; `docs/workstream-d-phase2.md`):
+- Operations: `ClaimResource`, `ClaimTask`, `RenewLease`, `ReleaseLease` and `ResolveReconciling`. They take the write path of Section 5.3 unchanged. Their read set is the item claimed and the leases changed, so the version check of Section 11 decides which of two concurrent claims commits; the other is planned again.
+- New writes: `PutLease` and `DeleteLease`. A claim writes its item in the same entry, which orders it with every other claim on the item; every lease also has its own version, which orders renewals, releases and resolutions. A resource lease is a hold on the resource. The coordinator versions leases by id, like incidents and resources.
+- Reads: `Query::Lease` and `Query::Claims(item)`, answered from applied state like every read, and judged at the plan's kind of time (`plan_time`). They show both claimants of a pair in `Reconciling`. Leases are also in the catch-up read (`Changes::leases`).
+- Speculative claims: a claim made offline carries `seen_version`, the item's version in the client's cache. It is sent on reconnection with the outbox (Section 14, offline). It is granted if the item is free. It moves the item into `Reconciling` if another user's lease, granted after that version (`Lease::granted_at`), holds it. It is refused otherwise.
 
 **Operator commands** (`RMO1` channel, DL-083):
 - `directory`: the node's status, applied position, directory hash and the hashes recorded at every multiple of 1,024 log positions (the last 16).
