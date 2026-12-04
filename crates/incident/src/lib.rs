@@ -6,6 +6,7 @@
 //!
 //! Design decisions: DL-020, DL-056 to DL-059 in `docs/design-log.md`.
 
+pub mod claims;
 pub mod graph;
 pub mod hungarian;
 pub mod planner;

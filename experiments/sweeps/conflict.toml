@@ -1,0 +1,92 @@
+# Phase 2, workstream D (design log DL-089): claims, leases and conflicts.
+#
+#   experiments/docker/lab.sh ctl python3 experiments/run_sweep.py experiments/sweeps/conflict.toml \
+#       --machines experiments/machines.docker.toml --base-config config/docker.toml --out results/raw/conflict
+#   python analysis/phase2_claims.py results/raw/conflict --out results/summary/conflict
+#
+# The Phase 1 mix at 400 ops/s, with a fifth of the operations claims: 15%
+# claim one unit of a resource (or, half the time when the user holds a
+# lease, release it) and 5% claim an open incident's response task. Claims
+# aim at the same few targets in every process, the `claim_targets` oldest
+# resources and open incidents by a shared order, for 10 s leases. Processes
+# that go offline do so for 10 s about every 20 s; their claims are queued as
+# speculative claims and sent on reconnection. Owners resolve pairs in
+# Reconciling on their own targets every 2 s, for the earlier claim. Two
+# series:
+#   - claim contention: 2, 8, 32 targets, half the processes going offline;
+#   - share of offline claimants: 0, 1, 2, 4 of the 4 processes per client
+#     machine going offline, 8 targets.
+#
+# 7 configurations x 5 seeds = 35 runs of about 105 s: ABOUT 65 MIN.
+name = "conflict"
+base_config = "config/cluster.toml"
+seeds = [1, 2, 3, 4, 5]
+warmup_secs = 10
+duration_secs = 60
+# Long enough for a process offline at the end to reconnect and replay.
+drain_secs = 30
+settle_secs = 3
+
+[loadgen]
+processes = 4
+users = 125
+mode = "open"
+rate = 400
+mix = "report=50,offer=15,update=10,query=5,claim=15,task=5"
+offline_secs = 10
+offline_every_secs = 20
+cache_sync_secs = 2
+claim_lease_secs = 10
+resolve_every_secs = 2
+
+[config]
+"inject.enabled" = false
+
+[[run]]
+label = "t2"
+series = "claim contention, half offline"
+x = 2
+x_name = "claim targets (fewer: more contention)"
+loadgen = { claim_targets = 2, offline_processes = 2 }
+
+[[run]]
+label = "t8"
+series = "claim contention, half offline"
+x = 8
+x_name = "claim targets (fewer: more contention)"
+loadgen = { claim_targets = 8, offline_processes = 2 }
+
+[[run]]
+label = "t32"
+series = "claim contention, half offline"
+x = 32
+x_name = "claim targets (fewer: more contention)"
+loadgen = { claim_targets = 32, offline_processes = 2 }
+
+[[run]]
+label = "o0"
+series = "offline claimants, 8 targets"
+x = 0
+x_name = "processes going offline (%)"
+loadgen = { claim_targets = 8, offline_processes = 0 }
+
+[[run]]
+label = "o25"
+series = "offline claimants, 8 targets"
+x = 25
+x_name = "processes going offline (%)"
+loadgen = { claim_targets = 8, offline_processes = 1 }
+
+[[run]]
+label = "o50"
+series = "offline claimants, 8 targets"
+x = 50
+x_name = "processes going offline (%)"
+loadgen = { claim_targets = 8, offline_processes = 2 }
+
+[[run]]
+label = "o100"
+series = "offline claimants, 8 targets"
+x = 100
+x_name = "processes going offline (%)"
+loadgen = { claim_targets = 8, offline_processes = 4 }

@@ -25,6 +25,7 @@
 //! design log DL-082). Each live item has exactly one place in it, so it
 //! grows with the state, not with the log.
 
+use crate::claims;
 use crate::planner::{expiry, release_expired};
 use proto::{
     Assignment, Changes, ChangesSince, Entry, EntryKind, Incident, IncidentId, IncidentStatus,
@@ -258,7 +259,7 @@ impl State {
         out
     }
 
-    /// Drops incidents, assignments and resources that expired more than
+    /// Drops incidents, assignments, resources and leases that expired more than
     /// [`PRUNE_SLACK_MS`] before the latest committed client timestamp.
     /// Resource holds are never touched here: their units go back only in
     /// a plan's writes (see `planner`), and a pruned resource takes its holds
@@ -276,7 +277,12 @@ impl State {
                 .snap
                 .resources
                 .values()
-                .any(|(r, _)| r.expires_at_ms <= cut);
+                .any(|(r, _)| r.expires_at_ms <= cut)
+            || self
+                .snap
+                .leases
+                .values()
+                .any(|(l, _)| l.expires_at_ms <= cut);
         let changes = &mut self.changes;
         if stale {
             let s = Arc::make_mut(&mut self.snap);
@@ -289,6 +295,8 @@ impl State {
                 }
                 keep
             });
+            // A lease never outlives its item, so none outlives a pruned one.
+            s.leases.retain(|_, (l, _)| l.expires_at_ms > cut);
         }
         let by_zone = &mut self.by_zone;
         self.incidents.retain(|id, i| {
@@ -365,6 +373,17 @@ impl StateMachine for State {
                         self.assignments.insert((a.incident, a.resource), a.clone());
                         assigned.push((a.incident, a.resource));
                     }
+                    // Ended by the last prune's cut: a plan from before it.
+                    Write::PutLease(l) if l.expires_at_ms <= cut => {
+                        stamp = stamp.max(l.updated_at_ms);
+                    }
+                    Write::PutLease(l) => {
+                        stamp = stamp.max(l.updated_at_ms);
+                        s.leases.insert(l.id, (l.clone(), version));
+                    }
+                    Write::DeleteLease(id) => {
+                        s.leases.remove(id);
+                    }
                     Write::Presence(_) => {}
                 }
             }
@@ -404,6 +423,7 @@ impl StateMachine for State {
             .get(&id)
             .map(|(_, v)| *v)
             .or_else(|| s.incidents.get(&id).map(|(_, v)| *v))
+            .or_else(|| s.leases.get(&id).map(|(_, v)| *v))
     }
 
     fn applied(&self) -> Seq {
@@ -435,6 +455,19 @@ impl StateMachine for State {
                     .resources
                     .get(id)
                     .map(|(r, _)| release_expired(r.clone(), now)),
+            ),
+            proto::Op::Query(Query::Lease(id)) => OpResult::Lease(
+                self.snap
+                    .leases
+                    .get(id)
+                    .filter(|(l, _)| claims::live(l, now))
+                    .map(|(l, _)| claims::as_of(&self.snap, l, now)),
+            ),
+            proto::Op::Query(Query::Claims(item)) => OpResult::Leases(
+                claims::leases_on(&self.snap, *item, now)
+                    .into_iter()
+                    .map(|(l, _)| claims::as_of(&self.snap, l, now))
+                    .collect(),
             ),
             proto::Op::Query(Query::ChangesSince(q)) => {
                 let distinct: BTreeSet<ZoneId> = q.zones.iter().copied().collect();

@@ -256,6 +256,10 @@ fn versioned_ids(writes: &[Write]) -> impl Iterator<Item = ReqId> + '_ {
     writes.iter().filter_map(|w| match w {
         Write::PutResource(r) => Some(r.id),
         Write::PutIncident(i) => Some(i.id),
+        // Each lease has its own version, so two plans that change one lease
+        // cannot both commit (DL-089).
+        Write::PutLease(l) => Some(l.id),
+        Write::DeleteLease(id) => Some(*id),
         // Presence writes carry the operation and are applied by rules every
         // node runs in log order, so there is no version to compare (DL-078).
         Write::PutAssignment(_) | Write::Presence(_) => None,

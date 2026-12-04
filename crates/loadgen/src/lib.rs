@@ -5,6 +5,7 @@
 //! (design log DL-018). Every worker writes its own event log, and the
 //! frontend merges the workers' summaries.
 
+pub mod conflict;
 pub mod frontend;
 pub mod params;
 pub mod presence;

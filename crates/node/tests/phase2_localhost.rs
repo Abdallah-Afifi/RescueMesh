@@ -607,3 +607,134 @@ async fn an_offline_client_reads_its_cache_replays_its_writes_and_reports_the_co
     mw_a.shutdown();
     mw_b.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conflicting_claim_made_offline_ends_in_reconciling_and_its_owner_resolves_it() {
+    // Workstream D's demo scenario against real nodes (DL-089): two clients
+    // claim the same generator, one of them while offline.
+    use client::SubmitError;
+    use client::offline::{Link, OfflineManager};
+    use proto::{ClaimItem, Query};
+    let cfg = config(4);
+    let nodes = start(&cfg);
+    tokio::task::block_in_place(|| {
+        wait_until("settled", Duration::from_secs(10), || settled(&nodes))
+    });
+    let mw_a = Middleware::start(&cfg, None, 0xA5);
+    let mw_b = Middleware::start(&cfg, None, 0xB5);
+    assert!(mw_a.wait_connected(Duration::from_secs(5)).await);
+    assert!(mw_b.wait_connected(Duration::from_secs(5)).await);
+    let m = Arc::new(OfflineManager::new("client1.0", [ZoneId(2)], None, None));
+    mw_a.attach_offline_manager(m.clone());
+    let id = |machine, user| ClientId {
+        machine,
+        process: 0,
+        user,
+    };
+    let a = mw_a.client(id(1, 1));
+    let reader = mw_a.client(id(1, u32::MAX));
+    let (owner, b) = (mw_b.client(id(2, 1)), mw_b.client(id(2, 2)));
+
+    // The owner offers one generator; A's cache sees it.
+    let generator = owner
+        .submit(Op::OfferResource {
+            kind: ResourceKind::Generator,
+            capacity: 1,
+            zone: ZoneId(2),
+            lease_ms: 300_000,
+        })
+        .await
+        .unwrap()
+        .req;
+    tokio::task::block_in_place(|| digests_at_rest(&cfg));
+    mw_a.sync_cache(&reader).await.unwrap();
+
+    // A, offline, claims it: queued, speculative.
+    mw_a.go_offline();
+    let claim = |seen| Op::ClaimResource {
+        resource: generator,
+        units: 1,
+        lease_ms: 60_000,
+        seen_version: seen,
+    };
+    let queued = a.submit(claim(None)).await;
+    let Err(SubmitError::QueuedOffline { req: a_lease }) = queued else {
+        panic!("{queued:?}")
+    };
+    // B, online, claims it first.
+    let got = b.submit(claim(None)).await.unwrap();
+    let OpResult::Claimed(b_lease) = &got.result else {
+        panic!("{:?}", got.result)
+    };
+    assert!(!b_lease.speculative());
+    // A third client online now is refused: the first committed claim won.
+    let late = owner.submit(claim(None)).await.unwrap();
+    assert!(matches!(late.result, OpResult::Refused(_)), "{late:?}");
+    tokio::task::block_in_place(|| digests_at_rest(&cfg));
+
+    // A reconnects: its speculative claim moves the generator into
+    // Reconciling with B's lease.
+    let st = mw_a.reconnect(&reader).await.unwrap();
+    assert_eq!(m.link(), Link::Online);
+    assert_eq!((st.replayed, st.claims_reconciling), (1, 1), "{st:?}");
+    tokio::task::block_in_place(|| digests_at_rest(&cfg));
+    let leases = |r: OpResult| match r {
+        OpResult::Leases(v) => v,
+        other => panic!("{other:?}"),
+    };
+    let both = leases(
+        a.submit(Op::Query(Query::Claims(ClaimItem::Resource(generator))))
+            .await
+            .unwrap()
+            .result,
+    );
+    assert_eq!(both.len(), 2, "{both:?}");
+    let mine = both.iter().find(|l| l.id == a_lease).unwrap();
+    assert!(mine.speculative());
+    assert_eq!(mine.reconciling_with, Some(b_lease.id));
+    // One unit, held once.
+    let r = a
+        .submit(Op::Query(Query::Resource(generator)))
+        .await
+        .unwrap()
+        .result;
+    let OpResult::Resource(Some(r)) = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!((r.capacity, r.available), (1, 0));
+    assert_eq!(r.holds.iter().map(|h| h.units).sum::<u32>(), 1);
+
+    // Only the owner decides; it keeps the earlier, online claim.
+    let not_owner = b
+        .submit(Op::ResolveReconciling {
+            keep: b_lease.id,
+            drop: a_lease,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(not_owner.result, OpResult::Refused(_)));
+    let resolved = owner
+        .submit(Op::ResolveReconciling {
+            keep: b_lease.id,
+            drop: a_lease,
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(&resolved.result, OpResult::Claimed(l) if l.id == b_lease.id && l.reconciling_with.is_none()),
+        "{resolved:?}"
+    );
+    tokio::task::block_in_place(|| digests_at_rest(&cfg));
+    let left = leases(
+        a.submit(Op::Query(Query::Claims(ClaimItem::Resource(generator))))
+            .await
+            .unwrap()
+            .result,
+    );
+    assert_eq!(
+        left.iter().map(|l| l.id).collect::<Vec<_>>(),
+        vec![b_lease.id]
+    );
+    mw_a.shutdown();
+    mw_b.shutdown();
+}

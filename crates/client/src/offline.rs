@@ -207,6 +207,8 @@ impl Cache {
     }
 
     /// The log position of `id`'s last write, if cached.
+    /// The log position of the last write to a cached resource or incident:
+    /// its version (`Version::from`).
     pub fn version_of(&self, id: ResourceId) -> Option<Seq> {
         self.resources
             .get(&id)
@@ -291,6 +293,10 @@ pub struct ReconcileStats {
     pub pages: usize,
     pub concurrent_updates: usize,
     pub refused_on_replay: usize,
+    /// Speculative claims (DL-089) whose replay moved their item into
+    /// `Reconciling`, and those refused (also in `refused_on_replay`).
+    pub claims_reconciling: usize,
+    pub claims_refused: usize,
     pub upto: Seq,
 }
 
@@ -371,6 +377,11 @@ impl OfflineManager {
                 Err(now) => cur = now,
             }
         }
+    }
+
+    /// Reads the local cache.
+    pub fn with_cache<R>(&self, f: impl FnOnce(&Cache) -> R) -> R {
+        f(&lock(&self.cache))
     }
 
     pub fn zones(&self) -> &BTreeSet<ZoneId> {

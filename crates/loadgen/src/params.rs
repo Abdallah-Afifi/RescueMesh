@@ -90,6 +90,22 @@ pub struct LoadParams {
     /// date, in seconds.
     #[arg(long, default_value_t = 2.0)]
     pub cache_sync_secs: f64,
+    /// Only processes `0..N` of each client machine go offline; by default
+    /// all of them (the share of offline claimants, DL-089).
+    #[arg(long)]
+    pub offline_processes: Option<u16>,
+    /// Claims (`claim` and `task` in the mix, DL-089) aim at this many
+    /// resources and as many open incidents, the same for every process:
+    /// fewer targets, more contention.
+    #[arg(long, default_value_t = 8)]
+    pub claim_targets: usize,
+    /// The lease a claim asks for, in seconds.
+    #[arg(long, default_value_t = 10.0)]
+    pub claim_lease_secs: f64,
+    /// How often an item's owner looks for pairs in `Reconciling` on the
+    /// claim targets it owns, and resolves them, in seconds.
+    #[arg(long, default_value_t = 2.0)]
+    pub resolve_every_secs: f64,
 }
 
 impl LoadParams {
@@ -137,6 +153,17 @@ impl LoadParams {
         if let Some(f) = self.offline_first_secs {
             v.extend(["--offline-first-secs".into(), f.to_string()]);
         }
+        if let Some(n) = self.offline_processes {
+            v.extend(["--offline-processes".into(), n.to_string()]);
+        }
+        v.extend([
+            "--claim-targets".into(),
+            self.claim_targets.to_string(),
+            "--claim-lease-secs".into(),
+            self.claim_lease_secs.to_string(),
+            "--resolve-every-secs".into(),
+            self.resolve_every_secs.to_string(),
+        ]);
         v
     }
 
@@ -164,8 +191,17 @@ impl LoadParams {
                 return Err(format!("{name} must be 0 or positive"));
             }
         }
-        if !(self.cache_sync_secs.is_finite() && self.cache_sync_secs > 0.0) {
-            return Err("--cache-sync-secs must be positive".into());
+        for (name, x) in [
+            ("--cache-sync-secs", self.cache_sync_secs),
+            ("--claim-lease-secs", self.claim_lease_secs),
+            ("--resolve-every-secs", self.resolve_every_secs),
+        ] {
+            if !(x.is_finite() && x > 0.0) {
+                return Err(format!("{name} must be positive"));
+            }
+        }
+        if !(1..=1024).contains(&self.claim_targets) {
+            return Err("--claim-targets must be 1 to 1024".into());
         }
         crate::workload::Mix::parse(&self.mix).map(|_| ())
     }
@@ -222,6 +258,28 @@ mod tests {
             ),
             (15.0, 40.0, Some(5.0))
         );
+        let g = Wrap::parse_from([
+            "x",
+            "--offline-processes",
+            "2",
+            "--claim-targets",
+            "4",
+            "--claim-lease-secs",
+            "7.5",
+            "--resolve-every-secs",
+            "1",
+        ]);
+        let h = Wrap::parse_from(std::iter::once("x".to_owned()).chain(g.p.to_cli()));
+        assert_eq!(h.p.offline_processes, Some(2));
+        assert_eq!(
+            (
+                h.p.claim_targets,
+                h.p.claim_lease_secs,
+                h.p.resolve_every_secs
+            ),
+            (4, 7.5, 1.0)
+        );
+        h.p.validate().unwrap();
         assert_eq!(d.p.offline_first_secs, None);
     }
 

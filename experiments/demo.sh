@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Live demo of the four Phase 1 cloud scenarios (plus automatic injection) and
-# the Phase 2 scenarios peer discovery (step 6) and offline peer (step 8).
+# the Phase 2 scenarios peer discovery (step 6), offline peer (step 8) and
+# conflicting claim (step 9).
 #
 #   experiments/demo.sh --local                 # three nodes on this machine
 #   experiments/demo.sh                         # the six machines (experiments/machines.toml,
@@ -25,6 +26,7 @@
 #   --skip-auto           skip step 5 (automatic fault injection by the cloud)
 #   --skip-discovery      skip step 6 (peer discovery: users in the replicated directory)
 #   --skip-offline        skip step 8 (offline peer: outbox, catch-up, replay, conflicts)
+#   --skip-conflict       skip step 9 (conflicting claim: one claimant offline, Reconciling)
 #   --preflight / --no-preflight
 #                         check commit, binaries, clocks and ports on all hosts first
 #                         (default: on for the six machines, off with --local)
@@ -43,7 +45,7 @@ set -u
 cd "$(dirname "$0")/.."
 PYTHON=${PYTHON:-python3}
 LOCAL=0; ATTACH=0; MACHINES=experiments/machines.toml; CONFIG=""; PAUSE=0; RATE=150; BURST_X=4; TOP_K=""
-KNOB_NODE=2; KNOB_THREADS=16; SILENCE=coordinator; SILENCE_MS=15000; AUTO=1; DISCOVERY=1; OFFLINE=1; KEEP=0; PREFLIGHT=""
+KNOB_NODE=2; KNOB_THREADS=16; SILENCE=coordinator; SILENCE_MS=15000; AUTO=1; DISCOVERY=1; OFFLINE=1; CONFLICT=1; KEEP=0; PREFLIGHT=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -62,10 +64,11 @@ while [ $# -gt 0 ]; do
     --skip-auto) AUTO=0 ;;
     --skip-discovery) DISCOVERY=0 ;;
     --skip-offline) OFFLINE=0 ;;
+    --skip-conflict) CONFLICT=0 ;;
     --preflight) PREFLIGHT=1 ;;
     --no-preflight) PREFLIGHT=0 ;;
     --keep) KEEP=1 ;;
-    -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
     *) echo "unknown option $1 (see --help)"; exit 2 ;;
   esac
   shift
@@ -299,6 +302,26 @@ a replay harmless if a write had already arrived), and catches up again."
   else
     h load --rate 10 --processes 1 --users 20 --tag offline --offline 15
     h offline-watch --tag offline --secs 45
+  fi
+fi
+
+# ------------------------------------------------------------------ 9 (Phase 2)
+if [ $CONFLICT = 1 ]; then
+  banner "9. Conflicting claim" \
+"Two clients claim the same generator, one of them while offline. Online,
+the first committed claim wins and a second is refused at once: no conflict
+state is needed. The offline client's claim is queued as a labelled
+speculative claim, carrying the version of the generator it last saw. On
+reconnection it is sent: the units are taken, so instead of silently giving
+them twice the generator moves into Reconciling, with both claimants
+recorded and visible to any client. The owner decides; else the claims
+expire."
+  if [ $ATTACH = 1 ]; then
+    say "on a client machine, with the lab's cluster config:
+   target/release/rm-loadgen conflict --config $CONFIG --machine 1"
+    pause
+  else
+    h conflict --offline 5
   fi
 fi
 
