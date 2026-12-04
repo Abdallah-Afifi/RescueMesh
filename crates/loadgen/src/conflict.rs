@@ -208,6 +208,7 @@ pub async fn run(args: ConflictArgs) -> Result<(), String> {
         "A's link comes back UP: catch up, replay the outbox, catch up again",
     );
     let st = mw_a.reconnect(&reader).await.map_err(err)?;
+    let since = now_ms();
     say(
         t0,
         &format!(
@@ -235,7 +236,6 @@ pub async fn run(args: ConflictArgs) -> Result<(), String> {
     let Some(a_lease) = pair.iter().find(|l| l.reconciling_with == Some(b_lease.id)) else {
         return Err("A's claim did not reach Reconciling".into());
     };
-    let since = a_lease.claimed_at_ms;
 
     // 5. The owner decides.
     tokio::time::sleep(Duration::from_secs(2)).await;

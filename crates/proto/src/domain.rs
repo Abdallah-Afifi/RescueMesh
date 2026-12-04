@@ -160,6 +160,11 @@ pub struct Lease {
     pub seen_version: Option<Version>,
     /// The other lease of a pair in `Reconciling`.
     pub reconciling_with: Option<LeaseId>,
+    /// The log position of the entry that granted the lease. Set by every
+    /// node when it applies that entry (0 in the plan's write), and kept by
+    /// later writes. A speculative claim can be put in `Reconciling` only
+    /// with a lease granted after the version it saw (DL-089).
+    pub granted_at: Version,
 }
 
 impl Lease {
@@ -288,6 +293,10 @@ pub struct Changes {
     pub incidents: Vec<(Incident, crate::ids::Seq)>,
     pub resources: Vec<(ResourceOffer, crate::ids::Seq)>,
     pub assignments: Vec<(Assignment, crate::ids::Seq)>,
+    /// Leases on the items in `zones` (DL-089), as last written: a pair in
+    /// `Reconciling` shows in the catch-up too. A lease past its expiry has
+    /// ended, though it is listed until a prune.
+    pub leases: Vec<(Lease, crate::ids::Seq)>,
     /// The answer holds every change in `zones` up to this log position.
     /// The client asks again with `after = upto` for anything newer.
     pub upto: crate::ids::Seq,
@@ -330,11 +339,13 @@ pub enum Write {
     /// Applied by the directory, not the incident state; never part of the
     /// planning snapshot (Phase 2 plan, decision 4).
     Presence(PresenceWrite),
-    /// Insert or replace a lease. Always in the same entry as a write of the
-    /// item it is on, so the item's version covers it (DL-089).
+    /// Insert or replace a lease. A new lease is written beside its item, so
+    /// the item's version orders it with every other claim on the item; every
+    /// lease also has its own version, which orders the operations on it
+    /// (DL-089).
     PutLease(Lease),
     /// End a lease: released, or dropped when its `Reconciling` pair was
-    /// resolved. Also always beside a write of its item.
+    /// resolved.
     DeleteLease(LeaseId),
 }
 
@@ -358,6 +369,9 @@ pub enum OpResult {
     Reconciling(Lease),
     Lease(Option<Lease>),
     Leases(Vec<Lease>),
+    /// A lease was released. If it was in `Reconciling`, the other lease of
+    /// the pair, which now holds the item.
+    Released(Option<Lease>),
     /// The operation was understood but cannot be applied, for example an
     /// update to a resource that does not exist.
     Refused(String),

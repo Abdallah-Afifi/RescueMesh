@@ -136,23 +136,25 @@ pub enum EventKind {
     OfflineRead,
     /// A conflict found while reconciling: req, `conflict_type`
     /// (`concurrent_update`, `refused_on_replay`, `unsendable`), `resource`
-    /// or `reason`. Reported once per request and episode. Claims add
-    /// `claim_refused` (an online claim lost the race), `speculative_refused`
-    /// and `reconciling` (DL-089), with `item`, `lease` and, for
-    /// `reconciling`, `other` (the lease it is paired with).
+    /// or `reason`. Reported once per request and episode. Speculative
+    /// claims add `speculative_refused` and `reconciling` (DL-089), with
+    /// `item`, `lease` and, for `reconciling`, `other` (the lease it is
+    /// paired with).
     Conflict,
 
     // Claims and leases (Phase 2, workstream D)
     /// On a client, the answer to a claim, renewal, release or resolution
     /// (DL-089): req, `op`, `item`, `outcome` (`claimed`, `reconciling`,
-    /// `refused`, `accepted`), `speculative`, `version_changed` (a
-    /// speculative claim whose item changed since the client saw it),
-    /// `lease`, `other`, `latency_us`, `phase`, and `reason` when refused.
+    /// `refused`, `released`, `accepted`), `speculative`, `version_changed`
+    /// (a speculative claim whose item changed since the client saw it),
+    /// `lease`, `other` (the pair's other lease; for a release that ended a
+    /// pair, the lease that now holds the item), `latency_us`, `phase`, and
+    /// `reason` when refused.
     /// (`claim` is the executor's claim of a request, Phase 1.)
     LeaseClaim,
     /// On a client, an item's owner resolved a pair in `Reconciling`
-    /// (DL-089): `item`, `keep`, `drop`, `reconciling_ms` (from the later
-    /// claim's commit to the resolution's plan time).
+    /// (DL-089): `item`, `keep`, `drop`, `kept_speculative`, and in the demo
+    /// `reconciling_ms`.
     LeaseResolved,
 }
 

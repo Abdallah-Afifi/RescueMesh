@@ -232,8 +232,8 @@ Wire format `PROTOCOL_VERSION` 5: the presence, catch-up and claim types change 
 **Claims and leases** (DL-088, DL-089; `docs/workstream-d-phase2.md`):
 - Operations: `ClaimResource`, `ClaimTask`, `RenewLease`, `ReleaseLease` and `ResolveReconciling`. They take the write path of Section 5.3 unchanged. Their read set is the item claimed and the leases changed, so the version check of Section 11 decides which of two concurrent claims commits; the other is planned again.
 - New writes: `PutLease` and `DeleteLease`, always in the same entry as a write of their item. A resource lease is a hold on the resource. The coordinator versions leases by id, like incidents and resources.
-- Reads: `Query::Lease` and `Query::Claims(item)`, answered from applied state like every read. They show both claimants of a pair in `Reconciling`.
-- Speculative claims: a claim made offline carries `seen_version`, the item's version in the client's cache. It is sent on reconnection with the outbox (Section 14, offline). It is granted if the item is free, moves the item into `Reconciling` if a lease holds it, and is refused otherwise.
+- Reads: `Query::Lease` and `Query::Claims(item)`, answered from applied state like every read, and judged at the plan's kind of time (`plan_time`). They show both claimants of a pair in `Reconciling`. Leases are also in the catch-up read (`Changes::leases`).
+- Speculative claims: a claim made offline carries `seen_version`, the item's version in the client's cache. It is sent on reconnection with the outbox (Section 14, offline). It is granted if the item is free. It moves the item into `Reconciling` if another user's lease, granted after that version (`Lease::granted_at`), holds it. It is refused otherwise.
 
 **Operator commands** (`RMO1` channel, DL-083):
 - `directory`: the node's status, applied position, directory hash and the hashes recorded at every multiple of 1,024 log positions (the last 16).

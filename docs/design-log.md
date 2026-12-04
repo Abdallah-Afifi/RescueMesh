@@ -1137,12 +1137,14 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - **Tasks.** `Op::ClaimTask` claims the response task of an open incident, one responder at a time, with the same policy. The incident's reporter resolves a pair.
   - **Conflict policy** (decision 8):
     - Online: the first committed claim wins, a second is refused at once.
-    - Speculative (made offline, carrying the version the client last saw): granted if the item is still free, even if it changed, so it is reconciled automatically. If a lease holds what it needs, both leases move into `Reconciling`, each naming the other, and the item is not given twice: the resource holds what the larger claim needs, not both. If assignments, or a pair already in `Reconciling`, hold it, it is refused: emergency dispatch keeps its units, and a pair has two claimants at most.
+    - Speculative (made offline, carrying the version the client last saw): granted if the item is still free, even if it changed, so it is reconciled automatically. If what it needs is held by a lease the client could not have seen, both leases move into `Reconciling`, each naming the other, and the item is not given twice: the resource holds what the larger claim needs, not both.
+      - "Could not have seen": granted after the version the claim carries (`Lease::granted_at`, the log position that granted it, set by every node on apply), held by another user, and still backed by its hold.
+      - Refused otherwise, like an online claim: a lease the client saw, its own user's lease, units held by assignments (emergency dispatch keeps its units), or a pair already in `Reconciling` (a pair has two claimants at most).
     - A pair ends when the item's owner resolves it (`ResolveReconciling`), when either claimant releases (the other gets the item), or at expiry. The later lease never outlives the earlier one, and a lease in `Reconciling` cannot be renewed, so a pair cannot outlast its first claim.
-    - Visible to every client: `Query::Lease` and `Query::Claims(item)` show both claimants of a pair.
-  - **Time.** Liveness is judged at the plan's time, like holds (DL-072). A lease is timed from its request's timestamp, or the plan's time if later, as an incident's TTL is from its report's. Found in the demo: with few requests the committed clock lags, and leases timed from it were already over by the asker's clock.
-  - **Client** (`crates/client/src/middleware.rs`). A claim made while the link is down is queued as speculative, against its item's version in the cache (`Version` = the log position of the item's last write), 0 if not cached. On replay, a claim moved into `Reconciling` or refused is a `conflict` (`reconciling`, `speculative_refused`) and counted in the `reconciled` event. Every answered claim, renewal, release and resolution is a `lease_claim` event.
-  - **Owners in the load generator** look for pairs on the claim targets they own every 2 s, and keep the earlier claim. It acted on the state as it was; the later one, made offline, did not.
+    - Visible to every client: `Query::Lease` and `Query::Claims(item)` show both claimants of a pair, and leases are in the catch-up read (`ChangesSince`), so a client's cache, and later its peers, see pairs too. A release that ends a pair answers `Released(Some(the other lease))`.
+  - **Time.** A lease is timed and judged at the plan's time, like holds (DL-072), so a client whose clock is fast gains at most 5 s. Queries about leases judge them at the same kind of time (`plan_time` of the asker's timestamp). Found in the demo: with few requests the committed clock lags real time, and a lease judged by the asker's own clock looked over while every plan still held it.
+  - **Client** (`crates/client/src/middleware.rs`). A claim made while the link is down is queued as speculative, against its item's version in the cache (`Version` = the log position of the item's last write), 0 if not cached. A claim already sent when the link went down is queued as sent, online: it may have been committed as one. On replay, a claim moved into `Reconciling` or refused is a `conflict` (`reconciling`, `speculative_refused`) and counted in the `reconciled` event. Every answered claim, renewal, release and resolution is a `lease_claim` event.
+  - **The load generator's users** claim targets that look free in their cache. A user whose claim moved into `Reconciling` waits for the owner or the expiry rather than release it. Owners look for pairs on the claim targets they own every 2 s, and keep the earlier claim. It acted on the state as it was; the later one, made offline, did not.
   - `PROTOCOL_VERSION` 5.
 - Consistency model for claims:
   - Online claims are serialised by the log and the version check, so they are linearizable: a granted claim holds units no other committed claim holds.
@@ -1150,20 +1152,31 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - The client's version vectors (DL-087) are not used for claims; the cloud's version is the authority (decision 10).
 - Limits:
   - **Pairs only.** A third speculative claim on a pair is refused, not reconciled three ways.
-  - **Tasks only while the incident is open.** The planning snapshot holds only open incidents (DL-058); once resources are dispatched, the incident's task is taken by the dispatch. Leases granted before stay valid.
+  - **Tasks are claimed only while the incident is open,** waiting for resources. The planning snapshot holds only open incidents (DL-058). A task lease is the responsibility for the incident's response, not its resource units, so the planner's dispatch of units to the incident does not end it or conflict with it, and the lease stays valid.
   - **Dispatch wins** over a speculative claim on units it holds. That conflict is resolved automatically, by refusal.
   - **Owner offline.** The pair waits, or ends at expiry.
+  - **The client is trusted** to report the version it saw, as it is trusted with its timestamps. A client that sent an old version could contest a lease it had seen.
+  - **The catch-up lists a lease as last written.** A released or resolved lease is not listed again, so a client's cached copy may outlive it until its expiry.
   - **Cost.** A claim scans every lease to find those on its item. Leases are few beside resources and incidents (one per claim in its lease time), and they are copied with the snapshot.
 - Evidence:
-  - `crates/incident/tests/claims.rs`: 22 tests against a stand-in coordinator that rejects stale plans and plans them again. They cover:
+  - `crates/incident/tests/claims.rs`: 27 tests against a stand-in coordinator that rejects stale plans and plans them again. They cover:
     - every ordering of two claims (both online, planned together, delayed, one offline, both offline);
     - each way out of `Reconciling`;
     - tasks;
     - a release and a resolution planned together;
     - the planner and leased units;
     - pruning;
-    - the lagging clock;
+    - the lagging and the fast clock;
+    - a speculative claim against a lease it had seen, its own lease, and a lease that lost its hold to a plan made at a later time;
+    - leases in the catch-up read;
     - 60 random interleavings of 120 claims, releases, renewals and resolutions planned against old snapshots, checking after every commit that no unit is given twice.
-    Removing the version check from a claim fails three of them, the interleavings included.
+    Removing the version check from a claim fails three of them, the interleavings included; removing the hold check from pairing fails one.
+  - A second review (same day) found the policy gaps fixed above:
+    - `seen_version` was not compared with anything, so any claim carrying one could put another client's lease in `Reconciling`, its own included;
+    - a lease could be paired after losing its hold;
+    - the unclamped timestamp let a fast clock lengthen a lease;
+    - `Reconciling` was not in the catch-up;
+    - an online claim was made speculative if the link dropped while it was being sent;
+    - the measurement mixed pairs ended by the owner, by a release and by expiry.
   - `crates/node/tests/phase2_localhost.rs`, `a_conflicting_claim_made_offline_ends_in_reconciling_and_its_owner_resolves_it`: against three real nodes.
   - `rm-loadgen conflict`: demo step 9.

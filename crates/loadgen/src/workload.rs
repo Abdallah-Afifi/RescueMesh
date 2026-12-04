@@ -292,12 +292,20 @@ impl UserGen {
     /// Records that request `id` of this kind completed, so later operations
     /// can refer to what it created. An incident or resource is identified by
     /// the request that created it (DL-021).
+    ///
+    /// A granted lease is remembered, to be released later. One in
+    /// `Reconciling` is not: its claimant waits for the owner's decision or
+    /// the expiry (DL-089), so the time a pair spends there measures that.
     pub fn note(&mut self, kind: Kind, id: ReqId, result: &OpResult) {
-        if let OpResult::Claimed(l) | OpResult::Reconciling(l) = result {
-            if l.client == id.client {
-                self.leases.push((l.id, l.expires_at_ms));
+        match result {
+            OpResult::Claimed(l) => {
+                if l.client == id.client {
+                    self.leases.push((l.id, l.expires_at_ms));
+                }
+                return;
             }
-            return;
+            OpResult::Reconciling(_) => return,
+            _ => {}
         }
         let list = match kind {
             Kind::Report => &mut self.incidents,
@@ -442,6 +450,7 @@ mod tests {
                         item_expires_at_ms: 99_000,
                         seen_version: None,
                         reconciling_with: None,
+                        granted_at: proto::Version(5),
                     };
                     g.note(kind, rid(300), &OpResult::Claimed(l));
                 }
@@ -452,6 +461,24 @@ mod tests {
             seen.insert(kind as u8);
         }
         assert_eq!(seen.len(), 3, "claims, tasks and releases");
+        // A lease in Reconciling is not released by its claimant.
+        g.leases.clear();
+        let paired = proto::Lease {
+            id: rid(301),
+            item: proto::ClaimItem::Resource(rid(100)),
+            client: uid(1),
+            owner: uid(9),
+            units: 1,
+            claimed_at_ms: 1_000,
+            updated_at_ms: 1_000,
+            expires_at_ms: 6_000,
+            item_expires_at_ms: 99_000,
+            seen_version: Some(proto::Version(3)),
+            reconciling_with: Some(rid(300)),
+            granted_at: proto::Version(6),
+        };
+        g.note(Kind::Claim, rid(301), &OpResult::Reconciling(paired));
+        assert!(g.leases.is_empty());
         // An expired lease is not released.
         g.leases = vec![(rid(300), 1_500)];
         for _ in 0..50 {

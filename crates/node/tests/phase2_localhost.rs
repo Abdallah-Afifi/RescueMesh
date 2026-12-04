@@ -598,7 +598,9 @@ async fn an_offline_client_reads_its_cache_replays_its_writes_and_reports_the_co
     let held: u32 = r.holds.iter().map(|h| h.units).sum();
     assert_eq!((r.capacity, r.available), (held.max(1), held.max(1) - held));
     // A's offline report was committed under its original id (asked of the
-    // cloud, now that A is online).
+    // cloud, now that A is online). Reads come from a node's applied state
+    // (DL-019): wait until every node has applied the replay.
+    tokio::task::block_in_place(|| digests_at_rest(&cfg));
     let cached = a
         .submit(Op::Query(proto::Query::Incident(queued_report)))
         .await

@@ -26,6 +26,8 @@ duration_secs = 60
 # Long enough for a process offline at the end to reconnect and replay.
 drain_secs = 30
 settle_secs = 3
+# Each run names its own x; this covers both series.
+x_name = "claim targets, or processes going offline (%)"
 
 [loadgen]
 processes = 4

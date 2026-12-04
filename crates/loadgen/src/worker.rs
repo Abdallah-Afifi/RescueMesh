@@ -22,7 +22,7 @@ use client::rng::{Rng, seed_from};
 use client::{Client, EventLog, Middleware, Phase, SubmitError, fresh_incarnation, now_ms};
 use proto::config::Config;
 use proto::event::EventKind;
-use proto::{ClaimItem, ClientId, IncidentStatus, Op, OpResult, Query, ZoneId};
+use proto::{ClaimItem, ClientId, IncidentStatus, Op, OpResult, ZoneId};
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -224,12 +224,14 @@ async fn open_loop(
     }
 }
 
-/// The claim targets (DL-089) in a cache: the `k` live resources and open
-/// incidents that come first in an order every process shares (a hash of
-/// the id, so their owners are spread over the processes), and that will
-/// not expire within `margin_ms`.
+/// The claim targets (DL-089) in a cache: the `k` resources with free units
+/// and open incidents with no live lease that come first in an order every
+/// process shares (a hash of the id, so their owners are spread over the
+/// processes), and that will not expire within `margin_ms`. Users claim what
+/// looks free to them; conflicts come from what changed since they looked.
 fn refresh_targets(m: &OfflineManager, k: usize, margin_ms: u64) -> Targets {
-    let until = now_ms().saturating_add(margin_ms);
+    let now = now_ms();
+    let until = now.saturating_add(margin_ms);
     let key = |id: &proto::ReqId| {
         seed_from(&[
             u64::from(id.client.machine),
@@ -244,24 +246,36 @@ fn refresh_targets(m: &OfflineManager, k: usize, margin_ms: u64) -> Targets {
         ids.truncate(k);
         ids
     };
-    m.with_cache(|c| Targets {
-        resources: first(
-            c.resources
-                .values()
-                .filter(|(r, _)| r.expires_at_ms > until && r.capacity > 0)
-                .map(|(r, _)| r.id)
-                .collect(),
-        ),
-        tasks: first(
-            c.incidents
-                .values()
-                .filter(|(i, _)| {
-                    i.status == IncidentStatus::Open
-                        && i.reported_at_ms.saturating_add(i.ttl_ms) > until
-                })
-                .map(|(i, _)| i.id)
-                .collect(),
-        ),
+    m.with_cache(|c| {
+        let free = |r: &proto::ResourceOffer| {
+            let back: u32 = r
+                .holds
+                .iter()
+                .filter(|h| h.expires_at_ms <= now)
+                .map(|h| h.units)
+                .sum();
+            r.available + back > 0
+        };
+        Targets {
+            resources: first(
+                c.resources
+                    .values()
+                    .filter(|(r, _)| r.expires_at_ms > until && free(r))
+                    .map(|(r, _)| r.id)
+                    .collect(),
+            ),
+            tasks: first(
+                c.incidents
+                    .values()
+                    .filter(|(i, _)| {
+                        i.status == IncidentStatus::Open
+                            && i.reported_at_ms.saturating_add(i.ttl_ms) > until
+                            && c.claims(ClaimItem::Task(i.id), now).is_empty()
+                    })
+                    .map(|(i, _)| i.id)
+                    .collect(),
+            ),
+        }
     })
 }
 
@@ -335,78 +349,67 @@ async fn offline_loop(
     }
 }
 
-/// The owners' side of `Reconciling` (DL-089): every `every`, for each
-/// claim target that a user of this process owns, look for pairs in
-/// `Reconciling` and resolve each for the earlier claim, which acted on the
-/// state as it was; the later one, made offline, did not. Logs a
-/// `lease_resolved` event with how long the pair was in `Reconciling`.
-/// Skipped while the process is offline: the pair waits, or expires.
+/// The owners' side of `Reconciling` (DL-089): every `every`, find in the
+/// process's cache (brought up to date every `--cache-sync-secs`, leases
+/// included) the pairs on items that users of this process own, and resolve
+/// each for the earlier claim, which acted on the state as it was; the
+/// later one, made offline, did not. Logs a `lease_resolved` event. Skipped
+/// while the process is offline: the pair waits, or expires. A pair that
+/// ended meanwhile is refused, harmlessly.
 async fn resolve_loop(
     mw: Middleware,
-    reader: Arc<Client>,
     owners: BTreeMap<ClientId, Arc<User>>,
     run: Arc<Run>,
     log: Arc<EventLog>,
     every: Duration,
 ) {
+    let mut tried = std::collections::BTreeSet::new();
     while !run.end_gen.load(Ordering::Relaxed) {
         time::sleep(every).await;
+        let Some(m) = mw.offline_manager() else {
+            return;
+        };
         if mw.is_offline() {
             continue;
         }
-        let targets = run
-            .targets
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let items = targets
-            .resources
-            .iter()
-            .map(|&r| ClaimItem::Resource(r))
-            .chain(targets.tasks.iter().map(|&i| ClaimItem::Task(i)));
-        for item in items {
-            let Some(owner) = owners.get(&item.id().client) else {
+        let now = now_ms();
+        let pairs: Vec<(proto::Lease, proto::Lease)> = m.with_cache(|c| {
+            c.leases
+                .values()
+                .filter(|(a, _)| owners.contains_key(&a.owner) && a.expires_at_ms > now)
+                .filter_map(|(a, _)| {
+                    let (b, _) = c.leases.get(&a.reconciling_with?)?;
+                    (a.id < b.id && b.reconciling_with == Some(a.id) && b.expires_at_ms > now)
+                        .then(|| (a.clone(), b.clone()))
+                })
+                .collect()
+        });
+        for (a, b) in pairs {
+            if !tried.insert((a.id, b.id)) {
+                continue;
+            }
+            let Some(owner) = owners.get(&a.owner) else {
                 continue;
             };
-            let Ok(done) = reader
-                .submit_as(Op::Query(Query::Claims(item)), "background")
-                .await
-            else {
-                continue;
+            let (keep, drop) = if (a.claimed_at_ms, a.id) <= (b.claimed_at_ms, b.id) {
+                (&a, &b)
+            } else {
+                (&b, &a)
             };
-            let OpResult::Leases(leases) = done.result else {
-                continue;
+            let op = Op::ResolveReconciling {
+                keep: keep.id,
+                drop: drop.id,
             };
-            for a in &leases {
-                let Some(b) = a
-                    .reconciling_with
-                    .filter(|b| a.id < *b)
-                    .and_then(|b| leases.iter().find(|l| l.id == b))
-                else {
-                    continue;
-                };
-                let (keep, drop) = if (a.claimed_at_ms, a.id) <= (b.claimed_at_ms, b.id) {
-                    (a, b)
-                } else {
-                    (b, a)
-                };
-                let op = Op::ResolveReconciling {
-                    keep: keep.id,
-                    drop: drop.id,
-                };
-                if let Ok(r) = owner.client.submit_as(op, "background").await
-                    && let OpResult::Claimed(_) = r.result
-                {
-                    let since = a.claimed_at_ms.max(b.claimed_at_ms);
-                    log.emit(
-                        log.event(EventKind::LeaseResolved)
-                            .field("item", client::item_name(item))
-                            .field("keep", keep.id.to_string())
-                            .field("drop", drop.id.to_string())
-                            .field("kept_speculative", keep.speculative())
-                            .field("reconciling_ms", now_ms().saturating_sub(since)),
-                    );
-                }
+            if let Ok(r) = owner.client.submit_as(op, "background").await
+                && let OpResult::Claimed(_) = r.result
+            {
+                log.emit(
+                    log.event(EventKind::LeaseResolved)
+                        .field("item", client::item_name(a.item))
+                        .field("keep", keep.id.to_string())
+                        .field("drop", drop.id.to_string())
+                        .field("kept_speculative", keep.speculative()),
+                );
             }
         }
     }
@@ -641,11 +644,10 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
         ))
     });
     let resolve_task = match (&offline, mix.claims()) {
-        (Some(reader), true) => {
+        (Some(_), true) => {
             let owners = users.iter().map(|u| (u.client.id(), u.clone())).collect();
             Some(tokio::spawn(resolve_loop(
                 mw.clone(),
-                reader.clone(),
                 owners,
                 run.clone(),
                 log.clone(),

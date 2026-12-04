@@ -45,12 +45,21 @@
 //!
 //! ## Time
 //!
-//! Whether a lease is live is judged at the plan's time (`now`, kept near the
-//! committed clients' clock, DL-072), like holds and incidents. Its own times
-//! start from the request's timestamp, or the plan's time if that is later:
-//! an incident's TTL also starts from its report's timestamp. The committed
-//! clock lags real time when there are few requests, and a lease timed from
-//! it would end early by everyone's clock.
+//! A lease is timed and judged at the plan's time (`now`): the request's
+//! timestamp kept within `CLOCK_SLACK_MS` of the committed clients' clock
+//! (DL-072), as holds are. A client whose clock is fast cannot lengthen its
+//! lease by more than that. Queries about leases judge them at the same kind
+//! of time (`planner::plan_time` of the asker's timestamp), so when few
+//! requests are committed and that clock lags real time, a query and a plan
+//! still agree on which leases are live.
+//!
+//! ## What a speculative claim may contest
+//!
+//! Only a lease granted after the version the claim was made against
+//! (`Lease::granted_at > seen_version`): one the client could not have seen.
+//! A lease it saw is a conflict it knew of, refused like an online claim;
+//! one of its own user's leases is no conflict. The client is trusted to
+//! report the version it saw, as it is trusted with its timestamps.
 
 use crate::planner::{expiry, release_expired};
 use proto::{
@@ -70,6 +79,20 @@ fn refused(why: &str) -> PlanOutput {
 /// deleted; one past its expiry stays in the snapshot until a prune.
 pub fn live(l: &Lease, now: u64) -> bool {
     l.expires_at_ms > now
+}
+
+/// True if `l` on resource `r` (expired holds already released) still has
+/// the hold of all its units. A plan's time is not monotone across plans
+/// (each request is clamped near the committed clock on its own), so a lease
+/// live at this plan's time may have lost its hold to an earlier plan made at
+/// a later time.
+fn backed(r: &ResourceOffer, l: &Lease) -> bool {
+    r.holds
+        .iter()
+        .filter(|h| h.incident == l.id)
+        .map(|h| h.units)
+        .sum::<u32>()
+        >= l.units
 }
 
 fn lease<'a>(snap: &'a Snapshot, id: &LeaseId) -> Option<(&'a Lease, Version)> {
@@ -143,19 +166,19 @@ pub fn claim(snap: &Snapshot, req: &Request, now: u64) -> PlanOutput {
     if units == 0 || lease_ms == 0 {
         return refused("units and lease must be positive");
     }
-    let at = req.sent_at_ms.max(now);
     let mut mine = Lease {
         id: req.id,
         item,
         client: req.id.client,
         owner: req.id.client,
         units,
-        claimed_at_ms: at,
-        updated_at_ms: at,
+        claimed_at_ms: now,
+        updated_at_ms: now,
         expires_at_ms: 0,
         item_expires_at_ms: 0,
         seen_version: seen,
         reconciling_with: None,
+        granted_at: Version(0),
     };
     // What the claim reads, and the write of its item that serialises it
     // with every other claim on the item.
@@ -183,10 +206,10 @@ pub fn claim(snap: &Snapshot, req: &Request, now: u64) -> PlanOutput {
             (vec![(id, *v)], Some(Write::PutIncident(i.clone())), None)
         }
     };
-    if units > 0 && r.as_ref().is_some_and(|r| r.capacity < units) {
+    if r.as_ref().is_some_and(|r| r.capacity < units) {
         return refused("more units than the resource has");
     }
-    mine.expires_at_ms = at.saturating_add(lease_ms).min(mine.item_expires_at_ms);
+    mine.expires_at_ms = now.saturating_add(lease_ms).min(mine.item_expires_at_ms);
     let held = leases_on(snap, item, now);
     let free = match &r {
         Some(r) => r.available >= units,
@@ -213,17 +236,29 @@ pub fn claim(snap: &Snapshot, req: &Request, now: u64) -> PlanOutput {
         }
         return finish(r, vec![mine.clone()], OpResult::Claimed(mine), read_set);
     }
-    if seen.is_none() {
-        return refused(match item {
-            ClaimItem::Resource(_) => "units not available",
-            ClaimItem::Task(_) => "the task is already claimed",
-        });
-    }
-    // Speculative, and the item is taken: pair with a live lease, not
-    // already in a pair, that holds enough of what this claim needs.
+    let taken = match item {
+        ClaimItem::Resource(_) => "units not available",
+        ClaimItem::Task(_) => "the task is already claimed",
+    };
+    let Some(seen) = seen else {
+        return refused(taken);
+    };
+    // Speculative, and the item is taken: pair with a live lease the client
+    // could not have seen, of another user, not already in a pair, that
+    // holds enough of what this claim needs.
     let available = r.as_ref().map_or(0, |r| r.available);
+    let contestable = |o: &Lease| {
+        o.granted_at > seen && o.client != mine.client && partner(snap, o, now).is_none()
+    };
+    if !held.iter().any(|(o, _)| contestable(o)) {
+        // Taken before the client's view, or only by its own leases or
+        // assignments: what it saw already showed this.
+        return refused(taken);
+    }
     let Some((other, ov)) = held.into_iter().find(|(o, _)| {
-        partner(snap, o, now).is_none() && (r.is_none() || o.units + available >= units)
+        contestable(o)
+            && r.as_ref()
+                .is_none_or(|r| backed(r, o) && o.units + available >= units)
     }) else {
         return refused(match item {
             ClaimItem::Resource(_) => {
@@ -249,7 +284,7 @@ pub fn claim(snap: &Snapshot, req: &Request, now: u64) -> PlanOutput {
     }
     let mut theirs = other.clone();
     theirs.reconciling_with = Some(mine.id);
-    theirs.updated_at_ms = at;
+    theirs.updated_at_ms = now;
     read_set.push((other.id, ov));
     finish(
         r,
@@ -285,7 +320,7 @@ pub fn renew(snap: &Snapshot, req: &Request, now: u64) -> PlanOutput {
         return refused("the lease is in Reconciling: its owner must decide first");
     }
     let mut l2 = as_of(snap, l, now);
-    l2.updated_at_ms = req.sent_at_ms.max(now);
+    l2.updated_at_ms = now;
     let mut read_set = vec![(l.id, lv)];
     let mut writes = Vec::new();
     match l.item {
@@ -329,7 +364,6 @@ fn end_pair(
     (keep, kv): (&Lease, Version),
     (drop, dv): (&Lease, Version),
     now: u64,
-    at: u64,
 ) -> PlanOutput {
     let mut read_set = vec![(keep.id, kv), (drop.id, dv)];
     let mut writes = Vec::new();
@@ -353,7 +387,7 @@ fn end_pair(
     }
     let mut kept = keep.clone();
     kept.reconciling_with = None;
-    kept.updated_at_ms = at;
+    kept.updated_at_ms = now;
     writes.push(Write::PutLease(kept.clone()));
     writes.push(Write::DeleteLease(drop.id));
     PlanOutput {
@@ -364,7 +398,8 @@ fn end_pair(
 }
 
 /// Give a lease up. Its units go back to the resource; a lease in
-/// `Reconciling` gives the item to the other claimant.
+/// `Reconciling` gives the item to the other claimant, which the answer
+/// names (`Released(Some(..))`).
 pub fn release(snap: &Snapshot, req: &Request, now: u64) -> PlanOutput {
     let Op::ReleaseLease { lease: id } = &req.op else {
         return refused("not a release");
@@ -379,9 +414,9 @@ pub fn release(snap: &Snapshot, req: &Request, now: u64) -> PlanOutput {
         return refused("the lease has ended");
     }
     if let Some(other) = partner(snap, l, now) {
-        let mut out = end_pair(snap, other, (l, lv), now, req.sent_at_ms.max(now));
-        if !matches!(out.result, OpResult::Refused(_)) {
-            out.result = OpResult::Accepted;
+        let mut out = end_pair(snap, other, (l, lv), now);
+        if let OpResult::Claimed(kept) = out.result {
+            out.result = OpResult::Released(Some(kept));
         }
         return out;
     }
@@ -399,7 +434,7 @@ pub fn release(snap: &Snapshot, req: &Request, now: u64) -> PlanOutput {
     PlanOutput {
         read_set,
         writes,
-        result: OpResult::Accepted,
+        result: OpResult::Released(None),
     }
 }
 
@@ -421,7 +456,7 @@ pub fn resolve(snap: &Snapshot, req: &Request, now: u64) -> PlanOutput {
     if partner(snap, k.0, now).map(|(o, _)| o.id) != Some(*drop) {
         return refused("those leases are not in Reconciling with each other");
     }
-    end_pair(snap, k, d, now, req.sent_at_ms.max(now))
+    end_pair(snap, k, d, now)
 }
 
 #[cfg(test)]

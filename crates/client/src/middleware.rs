@@ -916,7 +916,7 @@ impl Client {
             }
             // Offline, or reconnecting with older writes still to replay. If
             // the link came up meanwhile, it is sent below instead.
-            if self.queue(m, &ctx) {
+            if self.queue_as(m, &ctx, true) {
                 return Err(SubmitError::QueuedOffline { req: id });
             }
         }
@@ -931,10 +931,12 @@ impl Client {
                 // may not have reached the cloud: queue it under the same id
                 // (the replay is idempotent, I1), its number outstanding
                 // until then. If the link is already up again, send it again.
+                // A claim already sent stays an online claim: it may have
+                // been committed as one (DL-089).
                 (Err(SubmitError::WentOffline { .. }), Some(m))
                     if ctx.req.op.is_write() && !matches!(ctx.req.op, Op::Presence(_)) =>
                 {
-                    if self.queue(m, &ctx) {
+                    if self.queue_as(m, &ctx, false) {
                         return Err(SubmitError::QueuedOffline { req: id });
                     }
                 }
@@ -984,11 +986,16 @@ impl Client {
     /// A claim made while the link is down is speculative (DL-089): it
     /// carries the version of its item in the cache, 0 if the cache does not
     /// hold it, and is labelled as such in its `offline_queued` event.
-    fn queue(&self, m: &OfflineManager, ctx: &ReqCtx) -> bool {
+    /// A claim that was already sent once is queued as it was sent
+    /// (`speculative` false).
+    fn queue_as(&self, m: &OfflineManager, ctx: &ReqCtx, speculative: bool) -> bool {
         let mut req = ctx.req.clone();
         let base = {
             let cache = lock(&m.cache);
-            if let Some(item) = claim_of(&req.op).map(|(item, _)| item) {
+            if let Some(item) = claim_of(&req.op)
+                .map(|(item, _)| item)
+                .filter(|_| speculative)
+            {
                 let seen = Version::from(cache.version_of(item.id()).unwrap_or(Seq(0)));
                 set_seen(&mut req.op, seen);
             }
@@ -1143,6 +1150,7 @@ impl Middleware {
             OpResult::Claimed(l) => ("claimed", Some(l)),
             OpResult::Reconciling(l) => ("reconciling", Some(l)),
             OpResult::Refused(_) => ("refused", None),
+            OpResult::Released(_) => ("released", None),
             _ => ("accepted", None),
         };
         let item = item.or(lease.map(|l| l.item));
@@ -1164,6 +1172,14 @@ impl Middleware {
                 .field("claimed_at_ms", l.claimed_at_ms);
             if let Some(o) = l.reconciling_with {
                 ev = ev.field("other", o.to_string());
+            }
+        }
+        if let (Op::ReleaseLease { lease }, OpResult::Released(to)) = (&req.op, &done.result) {
+            ev = ev.field("lease", lease.to_string());
+            if let Some(to) = to {
+                ev = ev
+                    .field("item", item_name(to.item))
+                    .field("other", to.id.to_string());
             }
         }
         if let Some(c) = version_changed {

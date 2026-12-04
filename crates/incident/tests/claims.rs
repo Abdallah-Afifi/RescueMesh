@@ -511,7 +511,14 @@ fn releasing_one_side_of_a_pair_gives_the_item_to_the_other() {
     let mut c = Cloud::new();
     let (res, a, b) = pair(&mut c, 2, 3);
     let r = c.submit(&req(rid(20, 2), T0 + 300, Op::ReleaseLease { lease: a.id }));
-    assert_eq!(r, OpResult::Accepted);
+    let OpResult::Released(Some(to)) = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(
+        (to.id, to.reconciling_with),
+        (b.id, None),
+        "the answer names b"
+    );
     let b2 = c.lease(b.id, T0 + 400).unwrap();
     assert_eq!(b2.reconciling_with, None);
     let r = c.resource(res);
@@ -525,9 +532,10 @@ fn a_pair_ends_when_its_leases_expire_and_the_units_come_back() {
     let mut c = Cloud::new();
     let (res, a, b) = pair(&mut c, 2, 3);
     let after = a.expires_at_ms.max(b.expires_at_ms);
-    assert!(c.lease(a.id, after).is_none() && c.lease(b.id, after).is_none());
-    // Plans judge expiry by the committed clients' clock (DL-072): move it.
+    // Plans, and queries about leases, judge expiry by the committed
+    // clients' clock (DL-072): move it.
     c.advance(after);
+    assert!(c.lease(a.id, after).is_none() && c.lease(b.id, after).is_none());
     assert!(c.claims(ClaimItem::Resource(res), after).is_empty());
     // The next claim, at that time, has all four units.
     let r = c.submit(&req(rid(50, 1), after, claim(res, 4, None)));
@@ -588,7 +596,7 @@ fn release_gives_the_units_back_and_only_the_holder_may() {
     ))));
     assert_eq!(
         c.submit(&req(rid(20, 2), T0 + 200, release)),
-        OpResult::Accepted
+        OpResult::Released(None)
     );
     assert_eq!(c.resource(res).available, 3);
     assert!(c.lease(l.id, T0 + 300).is_none());
@@ -852,19 +860,114 @@ fn ended_leases_are_pruned_and_never_written_back() {
 }
 
 #[test]
-fn a_lease_is_timed_from_its_request_when_the_committed_clock_lags() {
+fn queries_and_plans_agree_on_a_lease_while_the_committed_clock_lags() {
     // Nothing committed for ten minutes: the committed clock is still at T0,
-    // and plans run at most 5 s past it (DL-072). A lease timed from that
-    // would already be over by the clock of whoever asks about it.
+    // and plans run at most 5 s past it (DL-072). The lease is timed from the
+    // plan's time, and a query, asked by the wall clock, judges it at the
+    // same kind of time: still live, as the planner sees it.
     let mut c = Cloud::new();
     let res = c.offer(10, 1);
+    // Reports at T0 set the committed clock (an offer alone does not).
+    c.advance(T0);
     let later = T0 + 600_000;
     let l = claimed(&c.submit(&req(rid(20, 1), later, claim(res, 1, None)))).clone();
-    assert_eq!(l.claimed_at_ms, later);
-    assert_eq!(l.expires_at_ms, later + LEASE);
+    assert!(l.claimed_at_ms <= T0 + 5_000);
     assert!(
         c.lease(l.id, later + 1_000).is_some(),
-        "live by the asker's clock"
+        "live, as plans see it"
     );
-    c.check(later + 1_000);
+    assert_eq!(c.claims(ClaimItem::Resource(res), later + 1_000).len(), 1);
+}
+
+#[test]
+fn a_fast_client_clock_cannot_lengthen_a_lease() {
+    let mut c = Cloud::new();
+    let res = c.offer(10, 1);
+    // Reports at T0 set the committed clock (an offer alone does not).
+    c.advance(T0);
+    let hour_ahead = T0 + 3_600_000;
+    let l = claimed(&c.submit(&req(rid(20, 1), hour_ahead, claim(res, 1, None)))).clone();
+    assert!(l.expires_at_ms <= T0 + 5_000 + LEASE, "{l:?}");
+}
+
+// ---- what a speculative claim may contest (review of DL-089) -------------
+
+#[test]
+fn a_speculative_claim_cannot_contest_a_lease_it_had_seen() {
+    let mut c = Cloud::new();
+    let res = c.offer(10, 1);
+    let a = claimed(&c.submit(&req(rid(20, 1), T0 + 100, claim(res, 1, None)))).clone();
+    // B's version already shows A's lease: no conflict B did not know of.
+    let seen = c.version(res);
+    let r = c.submit(&req(rid(21, 1), T0 + 200, claim(res, 1, Some(seen))));
+    assert!(is_refused(&r), "{r:?}");
+    // A's lease is untouched and can still be renewed.
+    assert_eq!(c.lease(a.id, T0 + 300).unwrap().reconciling_with, None);
+    let renew = Op::RenewLease {
+        lease: a.id,
+        extend_ms: 1_000,
+    };
+    claimed(&c.submit(&req(rid(20, 2), T0 + 300, renew)));
+    c.check(T0 + 300);
+}
+
+#[test]
+fn a_user_never_contests_its_own_lease() {
+    let mut c = Cloud::new();
+    let res = c.offer(10, 1);
+    let seen = c.version(res);
+    c.submit(&req(rid(20, 1), T0 + 100, claim(res, 1, None)));
+    let r = c.submit(&req(rid(20, 2), T0 + 200, claim(res, 1, Some(seen))));
+    assert!(is_refused(&r), "{r:?}");
+}
+
+#[test]
+fn a_speculative_claim_does_not_pair_with_a_lease_that_lost_its_hold() {
+    // Plan times are not monotone: each request is clamped near the
+    // committed clock on its own. A's lease expires at E. A plan at E + 4 s
+    // gives A's units to C; a later plan at E - 4 s still sees A live, but A
+    // holds nothing, so D's speculative claim must not pair with it.
+    let mut c = Cloud::new();
+    let res = c.offer(10, 2);
+    let seen = c.version(res);
+    let a = claimed(&c.submit(&req(rid(20, 1), T0 + 100, claim(res, 2, None)))).clone();
+    let e = a.expires_at_ms;
+    c.advance(e);
+    let cl = claimed(&c.submit(&req(rid(21, 1), e + 4_000, claim(res, 2, None)))).clone();
+    assert_eq!(cl.units, 2, "A's units went to C");
+    let r = c.submit(&req(rid(22, 1), e - 4_000, claim(res, 2, Some(seen))));
+    match &r {
+        OpResult::Reconciling(l) => assert_eq!(l.reconciling_with, Some(cl.id), "only with C"),
+        other => assert!(is_refused(other), "{other:?}"),
+    }
+    c.check(e + 4_000);
+}
+
+#[test]
+fn leases_reach_the_catch_up_read_with_their_pairs() {
+    let mut c = Cloud::new();
+    let (res, a, b) = pair(&mut c, 2, 3);
+    let q = Query::ChangesSince(proto::ChangesSince {
+        zones: vec![ZoneId(0)],
+        after: Seq(0),
+        limit: 100,
+    });
+    let OpResult::Changes(ch) = c.query(T0 + 300, q) else {
+        panic!()
+    };
+    let mut got: Vec<_> = ch
+        .leases
+        .iter()
+        .map(|(l, _)| (l.id, l.reconciling_with))
+        .collect();
+    got.sort();
+    let mut want = vec![(a.id, Some(b.id)), (b.id, Some(a.id))];
+    want.sort();
+    assert_eq!(got, want);
+    assert!(
+        ch.leases
+            .iter()
+            .all(|(l, _)| l.item == ClaimItem::Resource(res))
+    );
+    assert!(ch.leases.iter().all(|(l, _)| l.granted_at > Version(0)));
 }
