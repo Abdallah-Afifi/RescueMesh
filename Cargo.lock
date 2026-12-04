@@ -273,6 +273,7 @@ dependencies = [
  "clap",
  "client",
  "directory",
+ "peer",
  "proto",
  "serde",
  "serde_json",

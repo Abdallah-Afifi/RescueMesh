@@ -185,6 +185,10 @@ pub enum EventKind {
     PeerDown,
     /// A peer process answered again: `peer`, `down_ms`.
     PeerUp,
+    /// On a client process running the peer layer in `rm-loadgen`
+    /// (DL-091), every few seconds: `proc`, `zones` its users follow. Who
+    /// should receive an update published to a zone.
+    P2pZones,
 }
 
 impl Event {

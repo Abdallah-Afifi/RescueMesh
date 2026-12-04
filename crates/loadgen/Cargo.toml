@@ -17,6 +17,8 @@ path = "src/bin/stub.rs"
 [dependencies]
 proto.workspace = true
 client.workspace = true
+# Workstream B's peer layer, run by every worker with --p2p (DL-091).
+peer = { path = "../peer" }
 # The presence workload checks endpoint lengths against the directory's limit.
 directory.workspace = true
 clap.workspace = true
