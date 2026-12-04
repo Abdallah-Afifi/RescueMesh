@@ -46,6 +46,7 @@ fn config(test_no: u16) -> Config {
         inject: Default::default(),
         client: Default::default(),
         presence: Default::default(),
+        p2p: Default::default(),
     }
 }
 
