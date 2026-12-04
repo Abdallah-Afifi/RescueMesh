@@ -95,7 +95,7 @@ Emulated lab (DL-077), sweep `experiments/sweeps/conflict.toml`, 5 seeds, 35 run
 | 8 targets, all offline | 51% | 0.8% | 24% | 9% | 13.1 / 20.6 ms |
 
 - **A claim costs one commit,** 13 ms at the median, however contended the item and however many claimants are offline.
-- **The race is rare and cheap.** Two claims planned against the same version, with the second planned again, are about 1% of online claims. Most refusals are of items an earlier claim already held: users claim what looked free in a cache up to 2 s old. That is decision 8's "first committed claim wins", with no conflict state.
+- **The race is rare and cheap.** Two claims planned against the same version, with the second planned again, are about 1% of online claims. Most refusals are of items already held when the claim was planned, by an earlier lease or, for a resource, an incident's assignment (the targets are ordinary offers, and the refusal does not say which): users claim what looked free in a cache up to 2 s old. Either way the claim is refused, with no conflict state.
 - **Conflicts by type.** With more targets, contention is lower: fewer online claims are refused, and more claims made offline are granted although their item changed (reconciled automatically).
   - About a quarter of speculative claims, 14–31%, met a lease they could not have seen and moved into `Reconciling`.
   - The rest were refused, because what they had seen, assignments or a pair held the item, or because the item was no longer claimable.
@@ -108,11 +108,12 @@ Emulated lab (DL-077), sweep `experiments/sweeps/conflict.toml`, 5 seeds, 35 run
 
 ## 5. Test plan additions (workstream D)
 
-- **Unit and model tests** (`crates/incident/tests/claims.rs`, 27 tests, against a stand-in coordinator that rejects stale plans and plans them again):
+- **Unit and model tests** (`crates/incident/tests/claims.rs`, 29 tests, against a stand-in coordinator that rejects stale plans and plans them again):
   - two claims under every ordering, for resources and tasks;
   - each way out of `Reconciling`;
   - what a speculative claim may contest;
   - the lagging and the fast clock;
+  - a late task renewal after another user's claim;
   - leases in the catch-up;
   - pruning;
   - 60 random interleavings of 120 claims, renewals, releases and resolutions planned against old snapshots, checked after every commit for units given twice. Removing the version check from a claim makes three of these tests fail.

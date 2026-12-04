@@ -997,3 +997,48 @@ fn claims_alone_keep_the_committed_clock_moving() {
         c.snap().clients_now_ms
     );
 }
+
+#[test]
+fn a_late_renewal_cannot_take_back_a_task_someone_else_claimed() {
+    // A's task lease ends at E. B's claim, planned just after E, finds it
+    // over and takes the task. A's renewal, sent just before E and planned
+    // after B's claim committed, still sees A live at its own time: it must
+    // not extend A, or the task would have two responders.
+    let mut c = Cloud::new();
+    let inc = c.incident(40);
+    let a = claimed(&c.submit(&req(rid(20, 1), T0 + 100, task(inc, None)))).clone();
+    let e = a.expires_at_ms;
+    c.advance(e);
+    claimed(&c.submit(&req(rid(21, 1), e + 1_000, task(inc, None))));
+    let renew = Op::RenewLease {
+        lease: a.id,
+        extend_ms: 60_000,
+    };
+    let r = c.submit(&req(rid(20, 2), e - 100, renew.clone()));
+    assert!(is_refused(&r), "{r:?}");
+    c.check(e + 1_000);
+    // Planned together against the state before B's claim, the two cannot
+    // both commit: the renewal reads the incident the claim writes.
+    let mut c = Cloud::new();
+    let inc = c.incident(40);
+    let a = claimed(&c.submit(&req(rid(20, 1), T0 + 100, task(inc, None)))).clone();
+    let e = a.expires_at_ms;
+    c.advance(e);
+    let snap = c.snap();
+    let b = req(rid(21, 1), e + 1_000, task(inc, None));
+    let rn = req(
+        rid(20, 2),
+        e - 100,
+        Op::RenewLease {
+            lease: a.id,
+            extend_ms: 60_000,
+        },
+    );
+    let (pb, pr) = (c.plan(&snap, &b), c.plan(&snap, &rn));
+    assert!(matches!(pb.result, OpResult::Claimed(_)));
+    assert!(matches!(pr.result, OpResult::Claimed(_)));
+    assert!(c.commit(&b, &pb).is_some());
+    assert!(c.commit(&rn, &pr).is_none(), "stale: the incident changed");
+    assert!(is_refused(&c.submit(&rn)));
+    c.check(e + 1_000);
+}

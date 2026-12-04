@@ -1159,14 +1159,15 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - **The catch-up lists a lease as last written.** A released or resolved lease is not listed again, so a client's cached copy may outlive it until its expiry.
   - **Cost.** A claim scans every lease to find those on its item. Leases are few beside resources and incidents (one per claim in its lease time), and they are copied with the snapshot.
 - Evidence:
-  - `crates/incident/tests/claims.rs`: 27 tests against a stand-in coordinator that rejects stale plans and plans them again. They cover:
+  - `crates/incident/tests/claims.rs`: 29 tests against a stand-in coordinator that rejects stale plans and plans them again. They cover:
     - every ordering of two claims (both online, planned together, delayed, one offline, both offline);
     - each way out of `Reconciling`;
     - tasks;
     - a release and a resolution planned together;
     - the planner and leased units;
     - pruning;
-    - the lagging and the fast clock;
+    - the lagging and the fast clock, and claims alone keeping the committed clock moving;
+    - a late task renewal after another user's claim;
     - a speculative claim against a lease it had seen, its own lease, and a lease that lost its hold to a plan made at a later time;
     - leases in the catch-up read;
     - 60 random interleavings of 120 claims, releases, renewals and resolutions planned against old snapshots, checking after every commit that no unit is given twice.
@@ -1184,7 +1185,7 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - The load: 400 ops/s, a fifth of them claims (about 60 claims and 20 task claims a second), 10 s leases, offline episodes of 10 s about every 20 s.
   - **Claim latency does not depend on contention or on offline claimants:** 13.0 ms at the median and 20.7 ms at p95 in every configuration, one commit (DL-086's presence writes take about 11 ms).
   - **The race itself is rare.** Two claims planned against the same version, with the second planned again, are 0.8–1.0% of online claims.
-  - **Most refusals are claims on items already held.** Users claim what looked free in a cache up to 2 s old. With 2, 8 or 32 targets, 77%, 61% or 34% of online claims were refused because an earlier committed claim held the item. That is the first committed claim winning, as decision 8 says, not a conflict state.
+  - **Most refusals are claims on items already held.** Users claim what looked free in a cache up to 2 s old. With 2, 8 or 32 targets, 77%, 61% or 34% of online claims were refused because the item was held when they were planned. The holder was an earlier lease, or, for a resource, an incident's assignment: the targets are ordinary offers, which the planner also dispatches, and the refusal does not say which held the units. Either way the item was committed to someone first, and the claim was refused, not put in a conflict state.
   - **Speculative claims, half the processes going offline:**
 
     | Targets | Moved into `Reconciling` | Granted although the item changed |
@@ -1205,4 +1206,6 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - **A speculative task claim could contest a lease already superseded** by a plan made at a later time. It now contests the lease granted last.
   - **An owner's resolution that could not be sent** was not tried again.
   - **A re-queued online claim refused on replay** was labelled speculative. The analysis already left such claims out.
-  - None of these changes a measured number beyond the first's effect on the clock, which reports dominated.
+  - Not re-measured. The first changes only what the clock is fed, and reports set its median in the sweep. The resolution retry may move some pairs from "ended at expiry" to "resolved by the owner". A resolution queued offline and replayed later still logs no `lease_resolved`, so it counts as an expiry.
+- Fixed after the final review of the PR: **a late renewal of a task lease could take the task back.** A task has no hold for a newer claim to take, so a renewal planned at an earlier time than a claim that found the lease over still extended it, and the task had two responders. A task renewal is now refused if another live lease holds the task, and it reads and writes the incident as a claim does, so the two cannot both commit (`a_late_renewal_cannot_take_back_a_task_someone_else_claimed`). Not in the measured binaries; the sweep renews no leases.
+- Limit (DL-072): a request stamped up to 5 s ahead of the committed clock can find a resource lease already expired, release its hold and give the units away up to 5 s before the holder's own view of the expiry. Leases are as exact as the clients' clocks.

@@ -351,7 +351,24 @@ pub fn renew(snap: &Snapshot, req: &Request, now: u64) -> PlanOutput {
             read_set.push((rid, rv));
             writes.push(Write::PutResource(r));
         }
-        ClaimItem::Task(_) => {
+        ClaimItem::Task(iid) => {
+            // A task has no hold that a newer claim would have taken. Plan
+            // times are not monotone, so this lease may look live here after
+            // a claim planned at a later time found it over and took the
+            // task: then the renewal would leave two responders.
+            if leases_on(snap, l.item, now)
+                .iter()
+                .any(|(o, _)| o.id != l.id && partner(snap, o, now).is_none())
+            {
+                return refused("the task has been claimed by someone else");
+            }
+            // Read and write the incident, as a claim does, so a claim and a
+            // renewal planned at the same time cannot both commit. An
+            // incident no longer open takes no new claims.
+            if let Some((i, v)) = snap.incidents.get(&iid) {
+                read_set.push((iid, *v));
+                writes.push(Write::PutIncident(i.clone()));
+            }
             l2.expires_at_ms = l
                 .expires_at_ms
                 .saturating_add(*extend_ms)

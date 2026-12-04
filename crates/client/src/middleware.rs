@@ -860,8 +860,6 @@ impl Client {
         self.submit_tagged(op, scheduled, None).await
     }
 
-    /// `submit_at` with the event log's `phase` set to `phase` instead of
-    /// the run's (the offline catch-up reads use `reconcile`).
     /// Like [`Client::submit`], logged under `phase` instead of the
     /// middleware's, so the analysis leaves it out of the workload's latency
     /// and throughput: the load generator's own bookkeeping, such as an
@@ -870,6 +868,8 @@ impl Client {
         self.submit_tagged(op, Instant::now(), Some(phase)).await
     }
 
+    /// `submit_at` with the event log's `phase` set to `phase` instead of
+    /// the run's (the offline catch-up reads use `reconcile`).
     pub(crate) async fn submit_tagged(
         &self,
         op: Op,

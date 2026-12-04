@@ -236,7 +236,6 @@ impl Cache {
         c.incidents.len() + c.resources.len() + c.assignments.len() + c.leases.len()
     }
 
-    /// The log position of `id`'s last write, if cached.
     /// The log position of the last write to a cached resource or incident:
     /// its version (`Version::from`).
     pub fn version_of(&self, id: ResourceId) -> Option<Seq> {

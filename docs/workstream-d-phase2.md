@@ -124,7 +124,7 @@ The client learns of the refusal on reconnection, as a `speculative_refused` con
 
 ## Tests
 
-- `crates/incident/tests/claims.rs`: 27 tests against a stand-in coordinator that rejects stale plans and plans them again. They cover:
+- `crates/incident/tests/claims.rs`: 29 tests against a stand-in coordinator that rejects stale plans and plans them again. They cover:
   - every ordering of two claims, for resources and tasks;
   - each way out of `Reconciling`;
   - renewals and releases;
@@ -132,6 +132,7 @@ The client learns of the refusal on reconnection, as a `speculative_refused` con
   - the planner and leased units;
   - pruning;
   - the lagging and the fast clock;
+  - a late task renewal after another user's claim;
   - what a speculative claim may contest: a lease it had seen, its own, one that lost its hold;
   - leases in the catch-up read;
   - 60 random interleavings of 120 operations planned against old snapshots, checked after every commit for units given twice. Removing the version check from a claim fails three tests, the interleavings included.

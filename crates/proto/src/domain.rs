@@ -128,7 +128,8 @@ impl ClaimItem {
 /// lease's id, so `capacity == available + Σ holds.units` covers leases too
 /// and a unit is never given out twice. A lease ends when it is released,
 /// when its pair in `Reconciling` is resolved against it, or at
-/// `expires_at_ms` (by the committed clock, like holds); a lease past its
+/// `expires_at_ms`, judged at a plan's time (the request's timestamp kept
+/// near the committed clients' clock), like holds; a lease past its
 /// expiry counts as ended even before a prune removes it.
 ///
 /// Two leases in `Reconciling` name each other in `reconciling_with`. They
@@ -211,9 +212,10 @@ pub enum Op {
     /// `seen_version` is `None` for a claim made online: it is refused if
     /// the units are not free when it is planned. A claim made offline is
     /// speculative: it carries the version of the resource the client last
-    /// saw, and is committed on reconnection if the units are still free, or
-    /// else moves the resource into `Reconciling` with the lease that holds
-    /// them, both claimants recorded.
+    /// saw. On reconnection it is granted if the units are still free; it
+    /// moves the resource into `Reconciling`, both claimants recorded, if
+    /// another user's lease granted after that version holds them; it is
+    /// refused otherwise.
     ClaimResource {
         resource: ResourceId,
         units: u32,

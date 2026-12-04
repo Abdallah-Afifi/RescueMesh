@@ -15,8 +15,9 @@ coordinator rejected as stale (invariant I3).
 Conflicts by type, for claims of resources and tasks:
 
 - `online_granted`: an online claim granted;
-- `online_refused_held`: refused because an earlier committed claim held the
-  item (the first committed claim won);
+- `online_refused_held`: refused because the item was held when planned, by
+  an earlier lease or, for a resource, an incident's assignment (the refusal
+  does not say which);
 - `online_not_claimable`: refused for another reason (the incident is no
   longer open, the item expired, or the planner gave up re-planning);
 - `speculative_auto`: a claim made offline, granted on reconnection although
