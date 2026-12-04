@@ -273,6 +273,8 @@ dependencies = [
  "clap",
  "client",
  "directory",
+ "incident",
+ "node",
  "peer",
  "proto",
  "serde",

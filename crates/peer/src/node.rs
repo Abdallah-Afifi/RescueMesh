@@ -881,7 +881,7 @@ impl PeerNode {
                     if let Some(l) = c.links.get_mut(&from)
                         && l.stalled(now, rto)
                     {
-                        l.kick(now);
+                        l.resend_now();
                     }
                     let reply = self.hello(c, true);
                     self.push(c, from, reply, now);

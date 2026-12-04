@@ -1,15 +1,18 @@
 //! Workstream B's peer layer in the load generator (Phase 2, design log
 //! DL-088 and DL-091). Each worker process runs one `peer::PeerNode`; its
 //! users register its address as their presence endpoint and follow their
-//! zone. When a user's report is committed, the user publishes it to the
-//! zone's followers as an incident summary, found through the directory
-//! (workstream C); a follower that receives one acknowledges it with
+//! zone. When a user's write is committed, the user publishes it to the
+//! zone's followers, found through the directory (workstream C): a report
+//! as an incident summary with its assignments, an offer as a resource
+//! offer (`shared`). A follower that receives an incident summary
+//! acknowledges it with
 //! probability `ack_permille / 1000` (spec p. 3: "incident summaries and
 //! acknowledgments"). The peer layer logs `p2p_send`, `p2p_recv`,
 //! `p2p_forward` and the pending events itself; this module logs
 //! `p2p_zones`, the zones the process follows, so the analysis knows who
 //! should have received each update.
 
+use client::Completed;
 use client::rng::Rng;
 use client::{EventLog, Presence};
 use peer::discovery::ZoneDiscovery;
@@ -17,7 +20,7 @@ use peer::{Delivery, PeerNode, PeerOpts};
 use proto::config::Config;
 use proto::event::EventKind;
 use proto::peer::{ItemVersion, Payload, ProcId};
-use proto::{ClientId, Incident, ZoneId};
+use proto::{ClientId, Incident, IncidentStatus, Op, OpResult, ResourceOffer, ZoneId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::UdpSocket;
@@ -103,20 +106,19 @@ impl P2p {
         self.node.subscribe(user, &[zone]);
     }
 
-    /// `user`'s report was committed: publish it to the zone's followers,
-    /// as found through the directory (at most once per refresh period per
-    /// zone). Errors (offline, discovery failed) only cost this update.
-    pub async fn publish_incident(&self, user: ClientId, incident: Incident) {
+    /// `user` publishes `payload` to the followers of `zone`, as found
+    /// through the directory (at most once per refresh period per zone).
+    /// Errors (offline, discovery failed) only cost this update.
+    pub async fn publish(&self, user: ClientId, zone: ZoneId, payload: Payload) {
         let Some(p) = self.presences.get(&user) else {
             return;
         };
-        let zone = incident.zone;
         let _ = self.disc.refresh(&self.node, p, zone).await;
         let until = client::now_ms() + UPDATE_TTL_MS;
         let _ = self.node.publish_until(
             user,
             zone,
-            Payload::IncidentSummary(incident),
+            payload,
             ItemVersion::default(),
             false,
             Some(until),
@@ -124,9 +126,77 @@ impl P2p {
     }
 }
 
+/// What a committed write shares with its zone's peers (spec p. 3,
+/// "incident/resource dissemination"; plan decision 7): a report as an
+/// incident summary, and each assignment its plan made as an assignment
+/// update, to the incident's zone; an offer as a resource offer, to the
+/// resource's zone. `at` is when the request was made. Copies of committed
+/// results, so not speculative; their version is the default, since the
+/// client is not told the log position of its commit.
+pub fn shared(op: &Op, done: &Completed, at: u64) -> Vec<(ZoneId, Payload)> {
+    match (op, &done.result) {
+        (
+            Op::ReportIncident {
+                category,
+                zone,
+                severity,
+                ttl_ms,
+                attachment,
+            },
+            OpResult::Planned(plan),
+        ) => {
+            let incident = Incident {
+                id: done.req,
+                owner: done.req.client,
+                category: *category,
+                zone: *zone,
+                severity: *severity,
+                reported_at_ms: at,
+                status: if plan.assignments.is_empty() {
+                    IncidentStatus::Open
+                } else {
+                    IncidentStatus::Assigned
+                },
+                ttl_ms: *ttl_ms,
+                attachment: attachment.clone(),
+            };
+            std::iter::once((*zone, Payload::IncidentSummary(incident)))
+                .chain(
+                    plan.assignments
+                        .iter()
+                        .map(|a| (*zone, Payload::AssignmentUpdate(a.clone()))),
+                )
+                .collect()
+        }
+        (
+            Op::OfferResource {
+                kind,
+                capacity,
+                zone,
+                lease_ms,
+            },
+            OpResult::Accepted,
+        ) => vec![(
+            *zone,
+            Payload::ResourceOffer(ResourceOffer {
+                id: done.req,
+                owner: done.req.client,
+                kind: *kind,
+                capacity: *capacity,
+                available: *capacity,
+                zone: *zone,
+                expires_at_ms: at.saturating_add(*lease_ms),
+                holds: Vec::new(),
+            }),
+        )],
+        _ => Vec::new(),
+    }
+}
+
 /// Acknowledges incident summaries delivered to this process's users, each
 /// with probability `ack_permille / 1000`, from one of the users that
-/// follow the zone. Ends when the peer layer stops.
+/// follow the zone. Runs until aborted (the node keeps the channel's
+/// sender).
 pub async fn acknowledge(
     node: PeerNode,
     mut rx: mpsc::UnboundedReceiver<Delivery>,

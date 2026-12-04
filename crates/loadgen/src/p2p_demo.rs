@@ -16,8 +16,8 @@ use peer::{Delivery, PeerNode, PeerOpts};
 use proto::config::Config;
 use proto::peer::{ItemVersion, Payload, ProcId};
 use proto::{
-    Category, ClientId, Endpoint, Incident, IncidentStatus, PresenceInfo, ReqId, Role, Severity,
-    ZoneId,
+    Category, ClientId, Endpoint, Incident, IncidentStatus, PresenceFilter, PresenceInfo, ReqId,
+    Role, Severity, ZoneId,
 };
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -121,21 +121,30 @@ pub async fn run(args: P2pDemoArgs) -> Result<(), String> {
 
     // 2. Discovery through the cloud (a read can trail a registration by a
     // replication round, DL-019: ask again until B is listed).
-    let mut found = 0;
+    let mut found = None;
     for _ in 0..20 {
-        found = peer::discovery::discover_zone(&pa, &presence_a, zone, 50)
-            .await
-            .unwrap_or(0);
-        if found >= 2 {
+        if let Ok(records) = presence_a.discover(PresenceFilter::InZone(zone), 50).await
+            && records.iter().any(|r| r.user == b)
+        {
+            let users: Vec<(ClientId, String)> = records
+                .iter()
+                .map(|r| (r.user, r.endpoint.addr.clone()))
+                .collect();
+            pa.learn_zone(zone, &users);
+            found = Some(records.len());
             break;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    let Some(found) = found else {
+        return Err("B is not in the directory's answer".into());
+    };
     say(
         t0,
         &format!(
-            "A asks the directory who is in zone {}: {found} users, B among them",
-            zone.0
+            "A asks the directory who is in zone {}: {found} users, B among them, at {}",
+            zone.0,
+            pb.listen_addr()
         ),
     );
     let cloud_before = cloud();
@@ -261,7 +270,7 @@ pub async fn run(args: P2pDemoArgs) -> Result<(), String> {
     say(
         t0,
         &format!(
-            "bytes since discovery: {peer_bytes} between the peers, {} from these clients to the cloud (none of the updates)",
+            "bytes since discovery: {peer_bytes} between the peers; {} from these clients to the cloud, presence refreshes only, none of the updates",
             cloud() - cloud_before
         ),
     );

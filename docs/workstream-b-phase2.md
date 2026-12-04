@@ -78,7 +78,12 @@ The cloud never carries peer payloads:
 ## In `rm-loadgen` (`--p2p`, with `--presence`; DL-091)
 
 - **Endpoint.** Each worker process runs one `PeerNode`, advertising the address of its machine that the cloud reaches. Its users register that address as their endpoint and follow their zone, including their new zone when they move.
-- **Incident summaries.** When a user's report is committed, the user publishes it to the zone's followers as an incident summary, found through the directory: at most one discovery read per zone every 2 s.
+- **What is shared.** When a user's write is committed, the user publishes it to the zone's followers, found through the directory (at most one discovery read per zone every 2 s):
+  - a report as an incident summary, with an assignment update for each assignment its plan made;
+  - an offer as a resource offer.
+
+  These are copies of committed results: not speculative, and without a version, since the client is not told its commit's log position.
+- **To the end of the drain.** The peer layer stays up until the end of the drain in every process, so updates held for a process still offline when the load ends can reach it.
 - **Acknowledgments.** A follower that receives a summary acknowledges it with probability `--p2p-ack-permille / 1000` (default 0.1): spec p. 3, "incident summaries and acknowledgments".
 - **Logging.** Each process logs `p2p_zones` every 5 s, the zones its users follow, so the analysis knows who should have received each update. Worker summaries carry the peer counters and the client-to-cloud bytes.
 
@@ -133,5 +138,5 @@ The cloud never carries peer payloads:
 - **`Subscribe` replaces a user's zones,** and the link may deliver out of order. Two subscriptions retransmitted after a silence can arrive in the wrong order. The next discovery answer, or the user's next move, corrects it.
 - **Zones a user declared are not forgotten** when its process leaves for good. It is probed, with backoff, until the run ends.
 - **The offline switch is per process**, which decision 11 allows.
-- **Nothing publishes `speculative` updates yet,** and peer deliveries are not merged into workstream E's cache.
+- **Nothing publishes `speculative` updates,** since the offline switch takes the whole process's peer traffic down while its changes are unconfirmed. Peer deliveries are not merged into workstream E's cache, which holds only committed state.
 - **Publishing is by zone only;** there is no send to one user.

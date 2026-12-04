@@ -294,8 +294,8 @@ as endpoints. One asks the directory who is in its zone: the only cloud
 traffic of the exchange. From then on they talk directly: incident
 summaries with a photo one way, an acknowledgment back, each acknowledged
 on the peer link so nothing is lost. One process goes offline; the other
-holds what it publishes meanwhile (at most R per user, never past the
-update's expiry) and delivers it when it returns. The bytes show the cloud
+holds what it publishes meanwhile (once per process, at most R per
+addressee, never past the update's expiry) and delivers it when it returns. The bytes show the cloud
 carried none of it."
   if [ $ATTACH = 1 ]; then
     say "on a client machine, with the lab's cluster config:

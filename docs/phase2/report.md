@@ -76,7 +76,7 @@ Peer channels (`proto::peer`, `PEER_PROTOCOL_VERSION` 1):
 - **Dissemination** (decision 6):
   - **Gossip** (default, `f = 3`, `h = 3`). The origin sends to at most `f` follower processes. A process forwards an update once, on first receipt, to at most `f` more while `hop < h`, never back to the sender's or the origin's process. That bounds an update to `f + f² + … + f^h` sends.
   - **Direct fan-out** (the baseline, one config line). The origin sends to every follower process and nobody forwards.
-  - **Fan-out counts processes.** A receiving process delivers to all its users that follow the zone, so duplicates come only from gossip.
+  - **Fan-out counts processes.** A receiving process delivers to all its users that follow the zone. Duplicates come from gossip, and from resends after a link failure.
 - **Duplicate suppression:** the seen set (60 s), a staleness check on the origin's send time, and an obsolescence check on the item's version.
 - **Pending updates** (spec p. 4). A sender holds updates for an unreachable process, once per process:
   - at most `R = 32` per addressee, never past the update's expiry or 120 s, and at most 4,096 addressees;
@@ -133,7 +133,7 @@ The best-effort policy (spec p. 3–4; plan decision 9; `docs/workstream-e-phase
 | Incidents, resources, assignments, leases | One replicated state machine. Updates are totally ordered by the log and serialised by version checks (linearizable for online operations). Reads come from one node's applied state and may trail by one replication round (DL-019); never from a node that is catching up (DL-077). |
 | Presence | Totally ordered by the log; applied by deterministic rules at times derived from the log. Every node holds the same directory after the same entries. Queries are as above. |
 | Catch-up | Exact up to the stated `upto`. |
-| Peer copies | Best effort: delivered at most once per process; bounded by `h` and the seen set; may be lost to a peer unreachable beyond the retention limits (counted). Each copy carries the cloud's `seq` and a version vector; the cloud stays the authority. |
+| Peer copies | Best effort: delivered at most once per process; bounded by `h` and the seen set; may be lost to a peer unreachable beyond the retention limits (counted). A copy can carry the cloud's `seq` and a version vector (decision 10). `rm-loadgen` publishes copies of committed results without them, because a client is not told the log position of its commit. The cloud stays the authority. |
 | Offline changes | Writes are replayed under their original ids (idempotent). Updates that crossed a cloud change are detected and reported. The owner's change wins for its own resource. Speculative claims are accepted only as a visible `Reconciling` pair, or refused. |
 
 ## 8. Test plan and required use cases
@@ -241,6 +241,8 @@ To be filled from the sweep: latency, failover and directory agreement with ever
 - **The emulated lab is not the real lab.** It has one host, CPU quotas and an emulated round trip; a confirmation run on the six machines remains to be done.
 - **Phase 2 was measured at one or a few incident rates per sweep.** The Phase 1 sweeps cover the rest.
 - **The claim workload's owners poll every 2 s,** so the time to the owner's decision measures that period, not the cloud.
+- **P2P latency** is the receiver's wall clock minus the origin's, measured from the publish, which comes after the commit and the discovery read. In the emulated lab all machines share one host clock. On the real machines it depends on NTP, whose offset is logged.
+- **"Direct P2P".** Each client process runs one peer listener for its simulated users (plan decision 5), so two users of one process exchange updates in memory. Whether a listener per process counts as direct P2P is one of the questions for the instructor (plan, Section 1.4).
 
 ## 11. Design decisions changed during Phase 2
 

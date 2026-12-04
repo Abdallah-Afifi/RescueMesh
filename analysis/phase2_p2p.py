@@ -6,25 +6,35 @@ Reads, per run, every client process's events (`client<m>-<p>.jsonl`), as the
 peer layer logs them (`crates/peer/src/node.rs`) and `rm-loadgen --p2p` adds:
 
 - `p2p_send` at the origin: `update`, `zone`, `payload`, `targets` (peer
-  processes sent to), `held` (subscribers it was held for), `sent_at_ms`;
+  processes sent to), `held` (processes it was held for), `sent_at_ms`;
 - `p2p_recv` at a receiver: `update`, `outcome` (delivered / duplicate /
   obsolete / expired), `hop`, `latency_ms`, `pending`;
 - `p2p_forward`: `update`, `targets`;
 - `pending_held`, `pending_dropped`, `pending_delivered`;
 - `p2p_zones` every 5 s: the zones a process's users follow;
+- `resource_sample` every second: the peer layer's counters (`scope` peer,
+  `bytes_tx`), the client's bytes to the cloud (`net_tx_bytes`);
 
-and each worker's summary (`client<m>-<p>.summary.json`): `cloud_tx_bytes`,
-`cloud_rx_bytes` and the peer counters (`peer.bytes_tx`, ...).
+and the nodes' `resource_sample` (`scope` node): bytes received
+(`net_rx_bytes`) and client requests received (`client_reqs`).
 
 For updates published in the measured window (first to last measured client
 send), against the processes that followed the update's zone when it was
 published (their latest `p2p_zones` before it), the origin's process left out:
 
 - delivery ratio, and the share of updates delivered to every follower;
-- delivery latency (origin's send to receipt, on the machines' clocks);
-- copies received per update and per delivery, the duplicate rate, hops;
+- delivery latency, from the origin's send (after the commit and the
+  discovery read) to the receipt, on the two machines' clocks (one host
+  clock in the emulated lab; NTP-synchronised in the real lab), for live
+  deliveries and, apart, for updates delivered after being held;
+- copies received per update and per delivery, the duplicate rate, the mean
+  and largest hop count, and updates a process delivered more than once
+  (B's "done when": none, and no hop past `h`);
 - pending updates held, delivered and dropped;
-- bytes sent between peers, and bytes the clients sent to the cloud.
+- over the window, bytes sent between peers and bytes the nodes received,
+  per second and per client request. A run without the peer layer is the
+  baseline: if peer payloads passed through the cloud, the nodes' bytes per
+  client request would grow with the peer bytes.
 
 Per configuration: means over seeds with Student-t 95% intervals. Writes
 p2p.md, p2p-runs.csv and p2p.png into --out.
@@ -64,6 +74,16 @@ def pct(v, q):
     return float(np.percentile(v, q)) if len(v) else math.nan
 
 
+def window_delta(samples: list[tuple[int, dict]], key: str, window) -> float:
+    """Growth of a cumulative counter between the first and the last sample
+    inside the window (0 with fewer than two)."""
+    inside = [(t, e.get(key, 0)) for t, e in samples if window[0] <= t <= window[1]]
+    if len(inside) < 2:
+        return 0.0
+    inside.sort()
+    return float(inside[-1][1] - inside[0][1])
+
+
 def analyse_run(run: Path) -> dict | None:
     meta_path = run / "meta.json"
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
@@ -71,6 +91,8 @@ def analyse_run(run: Path) -> dict | None:
     sends: dict[str, dict] = {}
     recv: dict[str, list[tuple[str, dict]]] = defaultdict(list)
     zones: dict[str, list[tuple[int, set]]] = defaultdict(list)
+    peer_samples: dict[str, list] = defaultdict(list)
+    client_samples: dict[str, list] = defaultdict(list)
     forwards = 0
     pending = defaultdict(int)
     procs = set()
@@ -97,44 +119,61 @@ def analyse_run(run: Path) -> dict | None:
                 pending[k] += 1
             elif k == "pending_delivered":
                 pending[k] += e.get("updates", 0)
-    if window[0] == math.inf or not sends:
+            elif k == "resource_sample":
+                if e.get("scope") == "peer":
+                    peer_samples[me].append((e["ts_ns"], e))
+                elif "submitted" in e:
+                    client_samples[me].append((e["ts_ns"], e))
+    if window[0] == math.inf:
         return None
+    node_samples: dict[str, list] = defaultdict(list)
+    for f in sorted(run.glob("cloud*-node.jsonl")):
+        for e in events(f):
+            if e.get("kind") == "resource_sample" and e.get("scope") == "node":
+                node_samples[f.name].append((e["ts_ns"], e))
     for v in zones.values():
         v.sort(key=lambda x: x[0])
 
     def following(proc: str, zone: int, ts: int) -> bool:
+        """Whether `proc` followed `zone` at `ts`, by its latest sample then
+        (its first one if it had logged none yet)."""
         v = zones.get(proc)
         if not v:
             return False
         i = bisect.bisect_right([t for t, _ in v], ts) - 1
         return zone in v[max(i, 0)][1]
 
-    ratios, full, latency, copies, dups, hops, delivered_n = [], 0, [], 0, 0, [], 0
-    counted = 0
+    ratios, full, live_lat, pending_lat, hops = [], 0, [], [], []
+    copies = dups = delivered_n = twice = counted = 0
+    by_payload: dict[str, int] = defaultdict(int)
     for uid, s in sends.items():
         if not window[0] <= s["ts_ns"] <= window[1]:
             continue
         expected = {p for p in procs if p != s["proc"] and following(p, s["zone"], s["ts_ns"])}
-        got = set()
+        if not expected:
+            continue
+        counted += 1
+        by_payload[str(s.get("payload", "?"))] += 1
+        got: dict[str, int] = defaultdict(int)
         for proc, e in recv.get(uid, []):
             copies += 1
             if e.get("outcome") == "duplicate":
                 dups += 1
             if e.get("outcome") == "delivered":
-                got.add(proc)
+                got[proc] += 1
                 delivered_n += 1
-                latency.append(e.get("latency_ms", 0))
+                (pending_lat if e.get("pending") else live_lat).append(e.get("latency_ms", 0))
                 hops.append(e.get("hop", 0))
-        if not expected:
-            continue
-        counted += 1
-        r = len(got & expected) / len(expected)
+        twice += sum(1 for n in got.values() if n > 1)
+        r = len(set(got) & expected) / len(expected)
         ratios.append(r)
         full += r == 1.0
-    summaries = [json.loads(p.read_text()) for p in sorted(run.glob("client*-[0-9]*.summary.json"))]
-    peer_tx = sum(s.get("peer", {}).get("bytes_tx", 0) for s in summaries)
-    cloud_tx = sum(s.get("cloud_tx_bytes", 0) for s in summaries)
-    ops = sum(s.get("total", {}).get("ok", 0) for s in summaries)
+    secs = (window[1] - window[0]) / 1e9 if window[1] > window[0] else math.nan
+    peer_bytes = sum(window_delta(v, "bytes_tx", window) for v in peer_samples.values())
+    client_cloud = sum(window_delta(v, "net_tx_bytes", window) for v in client_samples.values())
+    node_rx = sum(window_delta(v, "net_rx_bytes", window) for v in node_samples.values())
+    node_reqs = sum(window_delta(v, "client_reqs", window) for v in node_samples.values())
+    nan = math.nan
     return {
         "run": run.name,
         "label": meta.get("label", run.name),
@@ -144,21 +183,31 @@ def analyse_run(run: Path) -> dict | None:
         "seed": meta.get("seed"),
         "processes": len(procs),
         "updates": counted,
-        "delivery_ratio": float(np.mean(ratios)) if ratios else math.nan,
-        "fully_delivered": full / counted if counted else math.nan,
-        "latency_ms_p50": pct(latency, 50),
-        "latency_ms_p95": pct(latency, 95),
-        "copies_per_update": copies / counted if counted else math.nan,
-        "copies_per_delivery": copies / delivered_n if delivered_n else math.nan,
-        "duplicate_rate": dups / copies if copies else math.nan,
-        "mean_hops": float(np.mean(hops)) if hops else math.nan,
+        "incident_summaries": by_payload.get("incident_summary", 0),
+        "resource_offers": by_payload.get("resource_offer", 0),
+        "assignment_updates": by_payload.get("assignment_update", 0),
+        "acknowledgments": by_payload.get("acknowledgment", 0),
+        "delivery_ratio": float(np.mean(ratios)) if ratios else nan,
+        "fully_delivered": full / counted if counted else nan,
+        "delivered_twice": twice,
+        "latency_ms_p50": pct(live_lat, 50),
+        "latency_ms_p95": pct(live_lat, 95),
+        "latency_ms_p99": pct(live_lat, 99),
+        "pending_latency_ms_p50": pct(pending_lat, 50),
+        "pending_deliveries": len(pending_lat),
+        "copies_per_update": copies / counted if counted else nan,
+        "copies_per_delivery": copies / delivered_n if delivered_n else nan,
+        "duplicate_rate": dups / copies if copies else nan,
+        "mean_hops": float(np.mean(hops)) if hops else nan,
+        "max_hop": max(hops) if hops else 0,
         "forwards": forwards,
         "pending_held": pending["pending_held"],
         "pending_delivered": pending["pending_delivered"],
         "pending_dropped": pending["pending_dropped"],
-        "peer_tx_bytes": peer_tx,
-        "cloud_tx_bytes": cloud_tx,
-        "cloud_bytes_per_op": cloud_tx / ops if ops else math.nan,
+        "peer_bytes_per_s": peer_bytes / secs,
+        "client_cloud_bytes_per_s": client_cloud / secs,
+        "node_rx_bytes_per_s": node_rx / secs,
+        "node_rx_bytes_per_client_req": node_rx / node_reqs if node_reqs else nan,
     }
 
 
@@ -175,16 +224,19 @@ def ci95(v):
 COLUMNS = [
     ("delivery_ratio", "delivery ratio"),
     ("fully_delivered", "updates fully delivered"),
-    ("latency_ms_p50", "latency p50 (ms)"),
-    ("latency_ms_p95", "latency p95 (ms)"),
-    ("copies_per_update", "copies / update"),
+    ("latency_ms_p50", "live latency p50 (ms)"),
+    ("latency_ms_p99", "live latency p99 (ms)"),
+    ("pending_latency_ms_p50", "held latency p50 (ms)"),
     ("copies_per_delivery", "copies / delivery"),
     ("duplicate_rate", "duplicate rate"),
     ("mean_hops", "mean hops"),
-    ("cloud_bytes_per_op", "client-to-cloud bytes / op"),
+    ("peer_bytes_per_s", "peer bytes/s"),
+    ("node_rx_bytes_per_s", "node rx bytes/s"),
+    ("node_rx_bytes_per_client_req", "node rx bytes / client request"),
 ]
-TOTALS = ["updates", "forwards", "pending_held", "pending_delivered", "pending_dropped",
-          "peer_tx_bytes", "cloud_tx_bytes"]
+TOTALS = ["updates", "incident_summaries", "resource_offers", "assignment_updates", "acknowledgments",
+          "delivered_twice", "max_hop", "forwards", "pending_deliveries", "pending_held",
+          "pending_delivered", "pending_dropped"]
 
 
 def summarise(rows):
@@ -198,7 +250,7 @@ def summarise(rows):
         for k, _ in COLUMNS:
             s[k] = ci95([r[k] for r in rs])
         for k in TOTALS:
-            s[k] = sum(r[k] for r in rs)
+            s[k] = max(r[k] for r in rs) if k == "max_hop" else sum(r[k] for r in rs)
         out.append(s)
     return out
 
@@ -250,7 +302,7 @@ def write_outputs(rows, summary, out: Path):
     fig, axes = plt.subplots(1, 3, figsize=(16, 4.2))
     for ax, key, name in ((axes[0], "delivery_ratio", "delivery ratio"),
                           (axes[1], "copies_per_delivery", "copies received per delivery"),
-                          (axes[2], "latency_ms_p95", "delivery latency p95 (ms)")):
+                          (axes[2], "latency_ms_p99", "live delivery latency p99 (ms)")):
         m = [s[key][0] for s in ss]
         h = [0 if s[key][1] != s[key][1] else s[key][1] for s in ss]
         ax.bar(xs, m, yerr=h, capsize=3)
@@ -271,7 +323,7 @@ def main(argv=None) -> int:
     runs = [a.raw] if any(a.raw.glob("client*-[0-9]*.jsonl")) else sorted(p for p in a.raw.iterdir() if p.is_dir())
     rows = [r for r in (analyse_run(p) for p in runs) if r]
     if not rows:
-        print(f"no peer updates under {a.raw}", file=sys.stderr)
+        print(f"no runs under {a.raw}", file=sys.stderr)
         return 1
     summary = summarise(rows)
     write_outputs(rows, summary, a.out)

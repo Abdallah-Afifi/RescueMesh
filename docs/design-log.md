@@ -1284,5 +1284,21 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - incident summaries with a 2 KB photo and an acknowledgment, directly between two processes;
   - one update held for the offline process and delivered on its return;
   - the bytes: about 43 KB between the peers, 0 bytes to the cloud after discovery, on a local cluster.
+- **A second review (read-only, same day), fixed before any lab measurement:**
+  - **Measurement:**
+    - The analysis dropped the run without the peer layer, so the bytes comparison had no baseline.
+    - It mixed held deliveries into the live latency.
+    - It did not check B's "done when": no update delivered twice by a process, and no hop past `h`.
+    - It compared the clients' whole-run bytes.
+
+    It now:
+    - keeps the baseline;
+    - reports live and held latency apart, the number of updates delivered more than once, and the largest hop;
+    - compares, over the measured window, the nodes' received bytes per client request with and without the peer layer, against the peer bytes.
+  - **End of run.** Workers stopped the peer layer about 1 s after the load, so updates held for a process still offline then were lost and counted as misses. The peer layer now stays up to the end of the drain in every process.
+  - **Resource dissemination** (spec p. 3, "incident/resource dissemination"; decision 7). Only reports were shared. A committed offer is now published as a resource offer, and each assignment a plan made as an assignment update.
+  - **The resend on a fresh hello reset the failure timer,** delaying Down for a peer that answers hellos but never acknowledges. It now resends without touching the timer.
+  - **The demo** now checks that B is in the directory's answer, and says the cloud bytes it shows are presence refreshes.
+  - **Tests:** `crates/loadgen/tests/p2p.rs` runs two workers with `--p2p` against three real nodes. They exchange incident summaries, resource offers and acknowledgments, and no node logs a peer event.
 - **Measurements:** `experiments/sweeps/p2p.toml` and `analysis/phase2_p2p.py`, below.
 

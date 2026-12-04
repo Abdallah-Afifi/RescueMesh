@@ -38,11 +38,24 @@ def make_run(root: Path, name: str, label: str) -> Path:
         {"kind": "pending_held", "update": "1.0.0#2", "to": "2.0.1"},
         {"kind": "pending_delivered", "to": "2.0.1", "updates": 1},
     ])
-    # 2.0 follows zone 3 but misses u1; it does not follow zone 4.
-    write(run / "client2-0.jsonl", [{"kind": "p2p_zones", "ts_ns": 0, "zones": [3]}])
-    for p, b in (("client1-0", 100), ("client1-1", 50), ("client2-0", 0)):
-        (run / f"{p}.summary.json").write_text(json.dumps(
-            {"cloud_tx_bytes": 1000, "total": {"ok": 10}, "peer": {"bytes_tx": b}}))
+    # 2.0 follows zone 3 but misses u1; it does not follow zone 4. It gets
+    # u2 after being held, and logs its counters every second.
+    write(run / "client2-0.jsonl", [
+        {"kind": "p2p_zones", "ts_ns": 0, "zones": [3]},
+        {"kind": "p2p_recv", "ts_ns": 40 * MS, "update": "1.0.0#2", "outcome": "delivered", "hop": 1,
+         "latency_ms": 5000, "pending": True},
+        {"kind": "resource_sample", "ts_ns": 10 * MS, "scope": "peer", "bytes_tx": 100},
+        {"kind": "resource_sample", "ts_ns": 510 * MS, "scope": "peer", "bytes_tx": 600},
+        {"kind": "resource_sample", "ts_ns": 10 * MS, "submitted": 1, "net_tx_bytes": 0},
+        {"kind": "resource_sample", "ts_ns": 510 * MS, "submitted": 9, "net_tx_bytes": 200},
+    ])
+    nodes = [{"kind": "resource_sample", "ts_ns": 10 * MS, "scope": "node", "net_rx_bytes": 0, "client_reqs": 0},
+             {"kind": "resource_sample", "ts_ns": 510 * MS, "scope": "node", "net_rx_bytes": 1000,
+              "client_reqs": 10},
+             # Outside the window: ignored.
+             {"kind": "resource_sample", "ts_ns": 2000 * MS, "scope": "node", "net_rx_bytes": 9999,
+              "client_reqs": 99}]
+    (run / "cloud1-node.jsonl").write_text("".join(json.dumps(e) + "\n" for e in nodes))
     return run
 
 
@@ -50,12 +63,33 @@ def test_a_run_gives_ratio_latency_duplicates_and_bytes():
     with tempfile.TemporaryDirectory() as d:
         r = phase2_p2p.analyse_run(make_run(Path(d), "p2p-x-s1", "x"))
         assert r["processes"] == 3 and r["updates"] == 2
-        # u1: one of its two followers; u2: its one follower.
+        # u1: one of its two followers; u2: its one follower (1.1), plus 2.0
+        # which did not follow zone 4 and does not count.
         assert r["delivery_ratio"] == 0.75 and r["fully_delivered"] == 0.5
-        assert r["latency_ms_p50"] == 3.0
-        assert r["copies_per_update"] == 1.5 and r["duplicate_rate"] == 1 / 3
+        assert r["delivered_twice"] == 0 and r["max_hop"] == 1
+        # Live latency apart from the held delivery's.
+        assert r["latency_ms_p50"] == 3.0 and r["pending_latency_ms_p50"] == 5000
+        assert r["copies_per_update"] == 2.0 and r["duplicate_rate"] == 0.25
         assert (r["forwards"], r["pending_held"], r["pending_delivered"]) == (1, 1, 1)
-        assert (r["peer_tx_bytes"], r["cloud_tx_bytes"], r["cloud_bytes_per_op"]) == (150, 3000, 100)
+        # Over the window (0.99 s): 500 peer bytes; 1000 node bytes for 10 requests.
+        assert round(r["peer_bytes_per_s"]) == 505
+        assert r["node_rx_bytes_per_client_req"] == 100
+
+
+def test_a_run_without_the_peer_layer_is_kept_as_the_baseline():
+    with tempfile.TemporaryDirectory() as d:
+        run = Path(d) / "p2p-base-s1"
+        run.mkdir()
+        write(run / "client1-0.jsonl", [{"kind": "client_send", "ts_ns": 10 * MS, "phase": "measure"},
+                                        {"kind": "client_send", "ts_ns": 510 * MS, "phase": "measure"}])
+        nodes = [{"kind": "resource_sample", "ts_ns": 10 * MS, "scope": "node", "net_rx_bytes": 0,
+                  "client_reqs": 0},
+                 {"kind": "resource_sample", "ts_ns": 510 * MS, "scope": "node", "net_rx_bytes": 800,
+                  "client_reqs": 10}]
+        (run / "cloud1-node.jsonl").write_text("".join(json.dumps(e) + "\n" for e in nodes))
+        r = phase2_p2p.analyse_run(run)
+        assert r is not None and r["updates"] == 0
+        assert r["node_rx_bytes_per_client_req"] == 80 and r["peer_bytes_per_s"] == 0
 
 
 def test_the_command_summarises_configurations():

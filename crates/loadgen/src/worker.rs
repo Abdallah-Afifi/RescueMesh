@@ -122,28 +122,8 @@ async fn issue(
 ) {
     let measuring = mw.phase() == Phase::Measure;
     run.bump(measuring, Field::Started, 1);
-    // A committed report is also published to the zone's peers (DL-091).
-    let report = match (&op, run.p2p.get()) {
-        (
-            Op::ReportIncident {
-                category,
-                zone,
-                severity,
-                ttl_ms,
-                attachment,
-            },
-            Some(p2p),
-        ) => Some((
-            p2p.clone(),
-            *category,
-            *zone,
-            *severity,
-            *ttl_ms,
-            attachment.clone(),
-            now_ms(),
-        )),
-        _ => None,
-    };
+    // What a committed write shares with the zone's peers (DL-091).
+    let shared = run.p2p.get().map(|p| (p.clone(), op.clone(), now_ms()));
     let result = match scheduled {
         Some(at) => user.client.submit_at(op, at).await,
         None => user.client.submit(op).await,
@@ -151,28 +131,16 @@ async fn issue(
     match result {
         Ok(done) => {
             run.bump(measuring, Field::Ok, 1);
-            if let (
-                Some((p2p, category, zone, severity, ttl_ms, attachment, at)),
-                OpResult::Planned(plan),
-            ) = (report, &done.result)
-            {
-                let incident = proto::Incident {
-                    id: done.req,
-                    owner: done.req.client,
-                    category,
-                    zone,
-                    severity,
-                    reported_at_ms: at,
-                    status: if plan.assignments.is_empty() {
-                        proto::IncidentStatus::Open
-                    } else {
-                        proto::IncidentStatus::Assigned
-                    },
-                    ttl_ms,
-                    attachment,
-                };
-                let user = done.req.client;
-                tokio::spawn(async move { p2p.publish_incident(user, incident).await });
+            if let Some((p2p, op, at)) = shared {
+                let items = crate::p2p::shared(&op, &done, at);
+                if !items.is_empty() {
+                    let user = done.req.client;
+                    tokio::spawn(async move {
+                        for (zone, payload) in items {
+                            p2p.publish(user, zone, payload).await;
+                        }
+                    });
+                }
             }
             run.bump(measuring, Field::Retries, u64::from(done.attempts - 1));
             if matches!(done.result, OpResult::Refused(_)) {
@@ -846,6 +814,12 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
     }
     phases.abort();
     sampler.abort();
+    // The peer layer stays up to the end of the drain, the same time in
+    // every process, so updates held for a process still offline when the
+    // load ends can reach it once it is back.
+    if run.p2p.get().is_some() {
+        sleep_until_ms(measure_end + params.drain_secs * 1_000).await;
+    }
     // The peer layer's counters, then it stops (its tasks with it).
     let peer_counts: BTreeMap<String, u64> = match run.p2p.get() {
         Some(p2p) => {
