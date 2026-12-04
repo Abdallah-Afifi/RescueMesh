@@ -18,6 +18,7 @@ pub mod event;
 pub mod hash;
 pub mod ids;
 pub mod msg;
+pub mod peer;
 pub mod presence;
 
 pub use api::*;

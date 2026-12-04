@@ -1099,6 +1099,54 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
 - Consequence of the fresh replay timestamp, not a bug: a report or offer queued offline is stored with the replay time as its report time, so its TTL or lease starts at the replay. It lives up to the time offline plus the reconciliation delay longer than the user asked, about 20–30 s in the sweeps. Everything still goes through the log, so the nodes agree.
 - Known, not fixed (stats only, suspected in review, not reproduced): if `go_offline` lands while a reconnect is finishing its last catch-up, a second reconnect can begin before the first clears the episode's totals. The second episode's counts can then be merged into or wiped by the first's. The outbox is not affected, since entries are removed by id. `rm-loadgen` calls these in sequence, so its numbers cannot be affected.
 
+## DL-088. Peer transport and bounded dissemination: one listener per process, acknowledged streams, gossip with a direct baseline, pending updates
+
+- Date: 2026-12-04. Status: proposed (B, Hanna); for review by C (review ring) and A (integration). Phase 2 plan, decisions 5, 6 and 7, and the interfaces "Peer messages" (B → C, D, E), "Offline switch" (E → B) and "Config `[p2p]`". Adds `crates/peer`; changes `proto` (new module `peer`, `[p2p]` config, eight event kinds, all additive; `PROTOCOL_VERSION` unchanged, since the cloud channels did not change). Details: `docs/workstream-b-phase2.md`.
+- Decision:
+  - **Endpoints (decision 5, as recommended).** One `PeerNode` per client process, listening on one TCP port. That `host:port` is the presence endpoint of every user of the process; a user is named by its `ClientId`, whose `(machine, process)` is its process (`ProcId::of`).
+  - **Transport.** One outbound connection per peer process, frames as on the cloud channels (4-byte length, postcard). Reliability is the nodes' link design (DL-014, DL-054) carried over to `PeerFrame`: numbered streams, cumulative `ack_up_to`, retransmission after 200 ms with doubling to 1.6 s, duplicates dropped, bare acks after 20 ms. A new stream always opens with a hello, so a restarted process is accepted, and a stray frame of an old stream cannot reset the receiver.
+  - **Peer failure detection.** Client processes have no membership view, so the link decides alone: a peer is Down after 3 s without acknowledgment progress while messages wait, or after 5 resends of one message. Updates waiting on the link are then held for their addressees, and a hello on a fresh stream probes the peer every 0.5 s, doubling to 5 s. Any frame from it makes it Up, and what was held is delivered.
+  - **Messages (`proto::peer`).** `Hello`, `Subscribe`, `Update`, `Pending`, `Ack`. An `Update` carries `UpdateId = (origin ClientId, origin seq)`, the zone, `hop`, `hop_limit`, the origin's send time, an expiry, the copy's version (cloud `seq` plus a version vector, decision 10), a `speculative` label (decision 7), and one of five payloads: incident summary, incident update, resource offer, assignment update, acknowledgment.
+  - **Subscriptions.** A user follows a zone if its process said so (hello or subscribe), or if the latest discovery answer for the zone lists it there.
+  - **Dissemination (decision 6).** `p2p.strategy = "gossip"`: the origin sends to at most `f` subscriber processes; a process forwards an update once, on first receipt, to at most `f` more while `hop < h`, never back to the sender's or the origin's process. `"direct"` (the baseline): the origin sends to every subscriber process and nobody forwards. A receiver drops duplicates (seen set, 60 s), stale copies (past their expiry, or older than the seen set remembers) and obsolete copies (a newer version of the item is already here).
+  - **Fan-out counts processes, not users.** A receiving process delivers to all of its users that follow the zone, so two copies to two users of one process would be one useful copy and one duplicate.
+  - **Pending updates (decision 9, step 3).** The sender holds updates for a user whose process is Down, at most `R = 32` per user and never past the item's expiry or 120 s. A newer version of the same item replaces an older held one; concurrent versions are both kept. Held updates go out in order on the user's process's hello.
+  - **Offline switch.** The peer layer obeys E's `OfflineManager`: while the link is `Offline` it sends nothing and drops every frame unacknowledged, and it refuses to publish. When the link leaves `Offline` it resends at once and says hello to every known peer, which delivers what it held.
+- Alternatives:
+  - A listener per simulated user: rejected in the plan, since thousands of sockets per machine. One per process keeps sockets bounded by processes.
+  - Relying on TCP for delivery: rejected for the reason DL-014 gives. A process that is offline (or silenced) accepts TCP data and drops it.
+  - Gossip with pull (anti-entropy) for completeness: not built. The cloud's catch-up read (DL-082) already recovers committed items, and push-only gossip keeps the bound simple to state and check.
+  - Fan-out in users: rejected, as above (duplicates by construction).
+  - Holding pending updates only at the origin: simpler, but an update already in flight to a forwarder's target that went Down would be lost. Holding at whichever sender saw the failure loses none; the cost is that several senders can hold for the same user, each up to `R`.
+- Evidence:
+  - `crates/peer`, 35 tests:
+    - unit: link, seen set, dissemination rules, versions;
+    - over real sockets: `tests/transport.rs`, `tests/dissemination.rs`, `tests/pending.rs`;
+    - with three real nodes: `tests/cloud.rs`.
+  - Repeated runs passed every time: the socket tests 20 times, the cloud tests 15 times, after two test-only fixes. Discovery is now retried, because a read can trail a fresh registration by one replication round (DL-019); and the test's node ports are now below the ephemeral range.
+  - `proto`: round trip of every peer message in both wire formats, and the `[p2p]` validation.
+  - The whole workspace: 303 tests pass, none fail.
+- Measured: no peer payload through the cloud (`tests/cloud.rs`, three real nodes on one machine). 200 updates of about 2 KB from one process to two others made 826,600 peer bytes. The nodes' TCP receive counters grew by 570–870 B each, which is node-to-node bookkeeping, with 0 client requests and 0 client-to-cloud bytes.
+- Measured: the dissemination sweep (`rm-peer-bench sweep`, `results/summary/p2p/`). One machine with 2 CPUs, loopback; N processes with one user each, Z zones; 600 updates per run at 300/s; 3 seeds; 60 runs, 36,000 updates, 550,574 deliveries.
+  - **Exactly once, bounded.** No process delivered an update twice in any run, and no update travelled more than `h` hops.
+  - **Direct fan-out reaches everyone.** It reached every subscriber in every run, with one copy per delivery. The origin's cost is the zone's size: 7, 15 and 63 copies per update for zones of 8, 16 and 64 processes.
+  - **Gossip bounds the origin's cost** at `f` copies whatever the zone's size. Reaching everyone needs roughly `f + f² + … + f^h` well above the zone's size, and costs duplicates:
+
+| Zone (processes) | Gossip f, h | Delivery ratio | Copies per update | Duplicate rate |
+|---|---|---|---|---|
+| 8 | 3, 3 | 0.993 | 21.8 | 0.68 |
+| 8 | 4, 3 | 1.000 | 31.3 | 0.78 |
+| 16 | 3, 3 | 0.906 | 29.4 | 0.54 |
+| 16 | 4, 3 | 0.984 | 50.0 | 0.71 |
+| 64 | 3, 3 | 0.452 | 36.3 | 0.22 |
+| 64 | 8, 2 | 0.705 | 70.8 | 0.37 |
+
+  - **Latency** without offline peers was below 1 ms at p50 in every configuration on loopback, and at most 6.7 ms at p99 (64 processes on 2 CPUs).
+  - **Offline peers.** A quarter of the processes were offline for a third of each run:
+    - direct fan-out still delivered 100%: 345 updates held per run on average, every one delivered after the process's hello, at a median of about 0.73 s after publication;
+    - gossip delivered 98.3%. Forwarders held up to `R` updates each for the same user, and 153–266 per run were dropped at the retention limit.
+- Consequence for the defaults: in the lab, a zone's subscribers live on at most 3 × K client processes (three client machines with K processes each, DL-039). Direct fan-out then sends a handful of copies per update and reaches everyone. Gossip pays off only when a zone's subscriber processes outnumber what an origin can afford to send. The default stays `gossip` (`f = 3`, `h = 3`) as the plan's design, and `strategy = "direct"` is one config line. Measuring both on the six machines needs `rm-loadgen` to run a `PeerNode` (not done; see `docs/workstream-b-phase2.md`, "Not done").
+
 ## DL-089. Leases, speculative claims and reconciling (workstream D)
 
 - Date: 2026-12-03. Status: proposed (D); superseded in part by DL-090. Written as DL-078 on the workstream branch and renumbered at integration, since DL-078 is the presence write path and DL-088 the peer layer (B). Phase 2 plan, decision 8. Kept as written; DL-090 records what the integration review changed.
@@ -1125,7 +1173,7 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
 
 ## DL-090. Claims integrated: leases as holds, every claim writes its item, task claims, speculative claims from the client
 
-- Date: 2026-12-04. Status: agreed (A, integrating D at the team's request). Phase 2 plan, decisions 8 to 10; spec p. 3 ("resources and response tasks should be claimable through a time-limited lease or reservation"). Workstream D's branch (Youssef, commit `0dc61ed`, DL-089) was merged with its operations, its policy and its tests. Reviewed at integration, it had these problems: Commit messages on the integration branch call this entry DL-089 and Youssef's DL-088: both moved up one when workstream B's DL-088 reached `main` first.
+- Date: 2026-12-04. Status: agreed (A, integrating D at the team's request). Phase 2 plan, decisions 8 to 10; spec p. 3 ("resources and response tasks should be claimable through a time-limited lease or reservation"). Workstream D's branch (Youssef, commit `0dc61ed`, DL-089) was merged with its operations, its policy and its tests. (Commit messages on the integration branch call this entry DL-089 and Youssef's DL-088: both moved up one when workstream B's DL-088 reached `main` first.) Reviewed at integration, it had these problems:
   - **Over-commit.** A claim wrote only its lease, so the resource's version did not change. The coordinator checks only the versions of what a plan read (I3), so two claims planned against the same state both committed, and together took more units than the resource had. The planner did not count leases either: it gave leased units to incidents.
   - **Pairs that never ended.** Releasing one lease of a pair left the other marked `reconciling_with` a lease that no longer existed. Expiry did the same. A renewal could extend a pair past its first claim. A pair counted the smaller id's units, which is wrong when the two claims differ.
   - **No task claims,** which the spec and plan both ask for.

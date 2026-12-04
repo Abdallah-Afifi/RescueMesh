@@ -10,7 +10,7 @@ The project is graded on distributed-systems design, measurement and documentati
 |---|---|---|
 | 0. Election algorithms survey | 4 Oct 2026 | Submitted. Revised after review (version 2). |
 | 1. Cloud processing, load balancing, fault tolerance | 4 Nov 2026, 8 PM | Implemented and integrated in `rm-node`; reviewed and fixed before deployment (design log DL-066 to DL-073). Next: runs on the six machines, see `docs/deployment.md`. |
-| 2. Discovery, P2P, offline reconciliation | 5 Dec 2026, 8 PM | In progress (`docs/phase2-plan.md`). Done: the replicated directory (C), the catch-up read, `rm-ctl directory`/`find`, the presence workload and sweep (A), offline operation with outbox replay, catch-up and conflict detection (E, completed in integration: DL-087), claims and leases on resources and tasks with speculative offline claims and a visible `Reconciling` state (D, integrated: DL-089, DL-090). Open: peer layer (B). |
+| 2. Discovery, P2P, offline reconciliation | 5 Dec 2026, 8 PM | In progress (`docs/phase2-plan.md`). Done: the replicated directory (C), the catch-up read, `rm-ctl directory`/`find`, the presence workload and sweep (A), offline operation with outbox replay, catch-up and conflict detection (E, completed in integration: DL-087). Peer layer (B): `crates/peer`, DL-088, `docs/workstream-b-phase2.md`; not yet run by `rm-loadgen`. Claims and leases on resources and tasks, with speculative offline claims and a visible `Reconciling` state (D, integrated: DL-089, DL-090). |
 
 ## Where things are
 
@@ -24,6 +24,7 @@ The project is graded on distributed-systems design, measurement and documentati
 | `docs/phase2-plan.md` | Phase 2 requirements, decisions to settle, who owns what, interfaces, schedule. |
 | `docs/phase2/` | Phase 2 report drafts by workstream: `report-directory.md` (C), `report-cloud.md` (A), `report-claims.md` (D). |
 | `docs/workstream-d-phase2.md` | Claims, leases and conflicts: operations, policy, `Reconciling`, consistency model, measurements (D). |
+| `docs/workstream-b-phase2.md` | Peer transport and bounded dissemination: design, configuration, events, results (B). |
 | `docs/workstream-e-phase2.md` | Offline operation: link states, outbox, reconnection, policy, measurements (E). |
 | `docs/design-log.md` | Every design decision, the alternatives, and the reason. Add an entry whenever a decision is made or changed. |
 | `docs/phase0/104_survey_v1_submitted.pdf` | The survey exactly as submitted. Do not edit. |
@@ -53,6 +54,7 @@ cargo run -p node -- --config config/local.toml --id 1  # one cloud node
 | `crates/loadgen` | E | Workload generator and frontend `rm-loadgen`; stand-in cloud `rm-stub` |
 | `analysis/` | E | `analyze.py`: logs to tables and plots |
 | `experiments/` | E | `run_sweep.py`: configurations x seeds on the six machines |
+| `crates/peer` | B | Phase 2 peer layer: peer listener per client process, acknowledged streams, failure detection, zone subscriptions, bounded gossip and direct fan-out, pending updates for offline peers; `rm-peer-bench` (DL-088) |
 | `crates/ctl` | A, B | Operator tool `rm-ctl` (status, targeted silence, load knob; Phase 2: `directory`, `find`) |
 
 ## Working agreements

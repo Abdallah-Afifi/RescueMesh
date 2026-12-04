@@ -156,6 +156,35 @@ pub enum EventKind {
     /// (DL-090): `item`, `keep`, `drop`, `kept_speculative`, and in the demo
     /// `reconciling_ms`.
     LeaseResolved,
+
+    // Peer-to-peer dissemination (Phase 2, workstream B, `crates/peer`)
+    /// An update published by a user of this process: `update`, `origin`,
+    /// `zone`, `payload`, `strategy`, `targets` (peer endpoints sent to),
+    /// `held` (subscribers it was held for), `bytes`.
+    P2pSend,
+    /// An update received from a peer: `update`, `zone`, `from` (process),
+    /// `hop`, `duplicate`, `outcome` (delivered / duplicate / obsolete /
+    /// expired), `delivered_to` (local users), `latency_ms` (origin wall
+    /// clock to this one; correct for clock offsets), `pending` (arrived in
+    /// a pending delivery).
+    P2pRecv,
+    /// An update forwarded on first receipt: `update`, `zone`, `hop` (of
+    /// the copies sent), `targets`.
+    P2pForward,
+    /// An update held for an unreachable user: `update`, `to`, `held` (now
+    /// held for that user), `reason` (offline_at_send / link_failed).
+    PendingHeld,
+    /// A held update given up: `update`, `to`, `reason` (obsolete /
+    /// retention / expired / destinations).
+    PendingDropped,
+    /// Held updates delivered after the user's process said hello: `to`,
+    /// `updates`, `held_ms_max`.
+    PendingDelivered,
+    /// A peer process stopped acknowledging: `peer`, `reason` (retries /
+    /// timeout), `unacked` (messages it had not acknowledged).
+    PeerDown,
+    /// A peer process answered again: `peer`, `down_ms`.
+    PeerUp,
 }
 
 impl Event {
