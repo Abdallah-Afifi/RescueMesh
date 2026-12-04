@@ -108,7 +108,7 @@ pub fn plan(snap: &Snapshot, job: &PlanJob, max_replans: u32) -> PlanOutput {
         },
         Op::Query(_) => refused("queries are not planned"),
         Op::Presence(_) => refused("the dev planner keeps no directory"),
-        // Claims (Phase 2, DL-089) are planned by `incident::claims`.
+        // Claims (Phase 2, DL-090) are planned by `incident::claims`.
         Op::ClaimResource { .. }
         | Op::ClaimTask { .. }
         | Op::RenewLease { .. }

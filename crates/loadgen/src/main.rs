@@ -7,7 +7,7 @@
 //!
 //! `run` starts the worker processes itself; `worker` is the hidden
 //! subcommand it starts them with. `conflict` is demo step 9, a scripted
-//! conflicting claim (DL-089).
+//! conflicting claim (DL-090).
 
 use clap::{Parser, Subcommand};
 use loadgen::frontend::{self, FrontendArgs};

@@ -13,7 +13,7 @@ pub struct Mix {
     pub update: u32,
     pub query: u32,
     /// Claim a unit of one of the claim targets, or release a lease held
-    /// (Phase 2, DL-089).
+    /// (Phase 2, DL-090).
     pub claim: u32,
     /// Claim the response task of one of the target incidents.
     pub task: u32,
@@ -81,7 +81,7 @@ pub enum Kind {
     Release,
 }
 
-/// What claims aim at (DL-089): the same few items for every process, so
+/// What claims aim at (DL-090): the same few items for every process, so
 /// claims contend. Taken from the process's cache of the cloud's state: the
 /// `k` oldest live resources and open incidents
 /// (`worker::refresh_targets`).
@@ -295,7 +295,7 @@ impl UserGen {
     ///
     /// A granted lease is remembered, to be released later. One in
     /// `Reconciling` is not: its claimant waits for the owner's decision or
-    /// the expiry (DL-089), so the time a pair spends there measures that.
+    /// the expiry (DL-090), so the time a pair spends there measures that.
     pub fn note(&mut self, kind: Kind, id: ReqId, result: &OpResult) {
         match result {
             OpResult::Claimed(l) => {

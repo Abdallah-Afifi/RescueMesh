@@ -12,7 +12,7 @@ Code:
 - `crates/client/src/middleware.rs` (speculative claims);
 - `crates/loadgen` (workload, demo step 9), `analysis/phase2_claims.py`, `experiments/sweeps/conflict.toml`.
 
-Decisions: DL-088 (Youssef's design), DL-089 (as integrated and reviewed). Reference: `docs/workstream-d-phase2.md`.
+Decisions: DL-089 (Youssef's design), DL-090 (as integrated and reviewed). Reference: `docs/workstream-d-phase2.md`.
 
 ## 1. Leases and reservations
 
@@ -122,8 +122,8 @@ Emulated lab (DL-077), sweep `experiments/sweeps/conflict.toml`, 5 seeds, 35 run
 
 ## 6. Contribution
 
-- Youssef Badawy: the claim operations, lease type and conflict policy, with tests for each ordering of two claims (DL-088).
-- Abdallah Afifi, at integration (DL-089):
+- Youssef Badawy: the claim operations, lease type and conflict policy, with tests for each ordering of two claims (DL-089).
+- Abdallah Afifi, at integration (DL-090):
   - leases as holds, every claim writing its item, versioned leases;
   - task claims, `granted_at` and the rule on what a speculative claim may contest;
   - speculative claims in the client, leases in the catch-up;

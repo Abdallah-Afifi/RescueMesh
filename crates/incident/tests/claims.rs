@@ -1,5 +1,5 @@
 //! Phase 2, workstream D: two claims under every ordering (design log
-//! DL-088, DL-089), against a stand-in for the coordinator that commits a
+//! DL-089, DL-090), against a stand-in for the coordinator that commits a
 //! plan only if what it read is still current (invariant I3), and plans a
 //! stale one again, as the executor does.
 //!
@@ -890,7 +890,7 @@ fn a_fast_client_clock_cannot_lengthen_a_lease() {
     assert!(l.expires_at_ms <= T0 + 5_000 + LEASE, "{l:?}");
 }
 
-// ---- what a speculative claim may contest (review of DL-089) -------------
+// ---- what a speculative claim may contest (review of DL-090) -------------
 
 #[test]
 fn a_speculative_claim_cannot_contest_a_lease_it_had_seen() {

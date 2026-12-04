@@ -595,7 +595,7 @@ LOADGEN_FLAGS = ["processes", "users", "mode", "rate", "think_ms", "mix", "max_i
                  # Phase 2 presence workload (DL-084) and offline episodes (DL-087)
                  "presence", "move_every_secs", "discover_every_secs",
                  "offline_secs", "offline_every_secs", "offline_first_secs", "cache_sync_secs",
-                 # Claims and conflicts (DL-089)
+                 # Claims and conflicts (DL-090)
                  "offline_processes", "claim_targets", "claim_lease_secs", "resolve_every_secs"]
 
 

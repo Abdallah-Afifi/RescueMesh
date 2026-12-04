@@ -612,7 +612,7 @@ async fn an_offline_client_reads_its_cache_replays_its_writes_and_reports_the_co
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_conflicting_claim_made_offline_ends_in_reconciling_and_its_owner_resolves_it() {
-    // Workstream D's demo scenario against real nodes (DL-089): two clients
+    // Workstream D's demo scenario against real nodes (DL-090): two clients
     // claim the same generator, one of them while offline.
     use client::SubmitError;
     use client::offline::{Link, OfflineManager};

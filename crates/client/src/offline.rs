@@ -187,7 +187,7 @@ pub struct Cache {
     pub incidents: BTreeMap<IncidentId, (Incident, Seq)>,
     pub resources: BTreeMap<ResourceId, (ResourceOffer, Seq)>,
     pub assignments: BTreeMap<(IncidentId, ResourceId), (Assignment, Seq)>,
-    /// Leases on the zones' items (DL-089). The catch-up lists a lease as
+    /// Leases on the zones' items (DL-090). The catch-up lists a lease as
     /// last written, not when it was released or resolved away, so a copy
     /// here may outlive its lease until its expiry: best effort.
     pub leases: BTreeMap<LeaseId, (Lease, Seq)>,
@@ -334,7 +334,7 @@ pub struct ReconcileStats {
     pub pages: usize,
     pub concurrent_updates: usize,
     pub refused_on_replay: usize,
-    /// Speculative claims (DL-089) whose replay moved their item into
+    /// Speculative claims (DL-090) whose replay moved their item into
     /// `Reconciling`, and those refused (also in `refused_on_replay`).
     pub claims_reconciling: usize,
     pub claims_refused: usize,

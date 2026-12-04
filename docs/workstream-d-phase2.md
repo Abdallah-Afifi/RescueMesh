@@ -2,7 +2,7 @@
 
 Owner: Youssef Badawy. Scope (Phase 2 plan, workstream D): the claim operations and leases, the conflict policy (decision 8), the `Reconciling` state, their tests and measurements.
 
-Youssef built the first version: the claim, renew, release and resolve operations, the lease type, the policy for online and speculative claims, and tests for each ordering of two claims (commit `0dc61ed`, design log DL-088). Abdallah reviewed it at integration and changed how it is built (DL-089):
+Youssef built the first version: the claim, renew, release and resolve operations, the lease type, the policy for online and speculative claims, and tests for each ordering of two claims (commit `0dc61ed`, design log DL-089). Abdallah reviewed it at integration and changed how it is built (DL-090):
 - leases became holds on their resource;
 - every claim writes its item;
 - leases are versioned;
@@ -108,7 +108,7 @@ The client learns of the refusal on reconnection, as a `speculative_refused` con
   - claim latency;
   - time in `Reconciling`, by how the pair ended: by the owner (who looks every 2 s in a cache brought up to date every 2 s, so this is mostly those periods, up to about 4 s), by a claimant's release, or at expiry;
   - stale-version rejections of claims (the nodes' `replan` events): two claims planned against the same version, the later one planned again. This is the race; a refusal means the item was already held.
-- Results (DL-089; `results/summary/conflict/conflict.md`, figure `conflict.png`), 5 seeds, 35 runs:
+- Results (DL-090; `results/summary/conflict/conflict.md`, figure `conflict.png`), 5 seeds, 35 runs:
 
 | Configuration | Online refused: item held | Online planned again (stale) | Speculative into `Reconciling` | Speculative granted though changed | Claim latency p50 / p95 |
 |---|---|---|---|---|---|

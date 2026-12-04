@@ -229,7 +229,7 @@ Wire format `PROTOCOL_VERSION` 5: the presence, catch-up and claim types change 
 
 **Catch-up read** (`Query::ChangesSince { zones, after, limit }`, DL-082): every incident and resource in `zones`, and every assignment to an incident in them, written after `after`, up to and including `upto`. If `complete` is false, the client asks again at once from `upto`. At most 64 zones and 1,000 items per answer.
 
-**Claims and leases** (DL-088, DL-089; `docs/workstream-d-phase2.md`):
+**Claims and leases** (DL-089, DL-090; `docs/workstream-d-phase2.md`):
 - Operations: `ClaimResource`, `ClaimTask`, `RenewLease`, `ReleaseLease` and `ResolveReconciling`. They take the write path of Section 5.3 unchanged. Their read set is the item claimed and the leases changed, so the version check of Section 11 decides which of two concurrent claims commits; the other is planned again.
 - New writes: `PutLease` and `DeleteLease`. A claim writes its item in the same entry, which orders it with every other claim on the item; every lease also has its own version, which orders renewals, releases and resolutions. A resource lease is a hold on the resource. The coordinator versions leases by id, like incidents and resources.
 - Reads: `Query::Lease` and `Query::Claims(item)`, answered from applied state like every read, and judged at the plan's kind of time (`plan_time`). They show both claimants of a pair in `Reconciling`. Leases are also in the catch-up read (`Changes::leases`).

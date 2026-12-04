@@ -326,7 +326,7 @@ def cmd_offline_watch(args):
 
 
 def cmd_conflict(args):
-    """Demo step 9, conflicting claim (DL-089): `rm-loadgen conflict` on the
+    """Demo step 9, conflicting claim (DL-090): `rm-loadgen conflict` on the
     first client machine, narrated as it runs. Two clients claim one
     generator, one of them while offline; the speculative claim moves the
     generator into Reconciling on reconnection, and its owner resolves it."""

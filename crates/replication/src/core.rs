@@ -257,7 +257,7 @@ fn versioned_ids(writes: &[Write]) -> impl Iterator<Item = ReqId> + '_ {
         Write::PutResource(r) => Some(r.id),
         Write::PutIncident(i) => Some(i.id),
         // Each lease has its own version, so two plans that change one lease
-        // cannot both commit (DL-089).
+        // cannot both commit (DL-090).
         Write::PutLease(l) => Some(l.id),
         Write::DeleteLease(id) => Some(*id),
         // Presence writes carry the operation and are applied by rules every

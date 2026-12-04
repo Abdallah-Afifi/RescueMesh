@@ -77,7 +77,7 @@ struct Run {
     total: AtomicCounts,
     measure: AtomicCounts,
     hist: Mutex<LatencyHist>,
-    /// What claims aim at, refreshed from the cache (DL-089).
+    /// What claims aim at, refreshed from the cache (DL-090).
     targets: RwLock<Targets>,
 }
 
@@ -224,7 +224,7 @@ async fn open_loop(
     }
 }
 
-/// The claim targets (DL-089) in a cache: the `k` resources with free units
+/// The claim targets (DL-090) in a cache: the `k` resources with free units
 /// and open incidents with no live lease that come first in an order every
 /// process shares (a hash of the id, so their owners are spread over the
 /// processes), and that will not expire within `margin_ms`. Users claim what
@@ -349,7 +349,7 @@ async fn offline_loop(
     }
 }
 
-/// The owners' side of `Reconciling` (DL-089): every `every`, find in the
+/// The owners' side of `Reconciling` (DL-090): every `every`, find in the
 /// process's cache (brought up to date every `--cache-sync-secs`, leases
 /// included) the pairs on items that users of this process own, and resolve
 /// each for the earlier claim, which acted on the state as it was; the
@@ -534,7 +534,7 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
 
     // Phase 2 offline episodes (DL-087): this process's offline state, and a
     // client used only to bring its cache up to date.
-    // Claims (DL-089) need the cache too, for their targets and for the
+    // Claims (DL-090) need the cache too, for their targets and for the
     // version a claim made offline carries.
     let offline = (params.offline_secs > 0.0 || mix.claims()).then(|| {
         let zones = (0..cfg.planner.zones.min(proto::MAX_CHANGE_ZONES as u16)).map(ZoneId);

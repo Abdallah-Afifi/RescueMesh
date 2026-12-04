@@ -1,4 +1,4 @@
-# Phase 2, workstream D (design log DL-089): claims, leases and conflicts.
+# Phase 2, workstream D (design log DL-090): claims, leases and conflicts.
 #
 #   experiments/docker/lab.sh ctl python3 experiments/run_sweep.py experiments/sweeps/conflict.toml \
 #       --machines experiments/machines.docker.toml --base-config config/docker.toml --out results/raw/conflict

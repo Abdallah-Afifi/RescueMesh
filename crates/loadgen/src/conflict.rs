@@ -1,5 +1,5 @@
 //! `rm-loadgen conflict`: demo step 9, "Conflicting claim" (spec p. 6;
-//! design log DL-089). A scripted, narrated run of the conflict policy
+//! design log DL-090). A scripted, narrated run of the conflict policy
 //! against the live cluster, logged like any client's run:
 //!
 //! 1. an owner offers a generator; client A's cache sees it;

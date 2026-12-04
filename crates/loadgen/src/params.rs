@@ -91,10 +91,10 @@ pub struct LoadParams {
     #[arg(long, default_value_t = 2.0)]
     pub cache_sync_secs: f64,
     /// Only processes `0..N` of each client machine go offline; by default
-    /// all of them (the share of offline claimants, DL-089).
+    /// all of them (the share of offline claimants, DL-090).
     #[arg(long)]
     pub offline_processes: Option<u16>,
-    /// Claims (`claim` and `task` in the mix, DL-089) aim at this many
+    /// Claims (`claim` and `task` in the mix, DL-090) aim at this many
     /// resources and as many open incidents, the same for every process:
     /// fewer targets, more contention.
     #[arg(long, default_value_t = 8)]

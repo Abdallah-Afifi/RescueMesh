@@ -64,7 +64,7 @@ pub enum ResourceKind {
 }
 
 /// Units of a resource held by one assignment, or by one client's lease
-/// (Phase 2, DL-089), until it expires.
+/// (Phase 2, DL-090), until it expires.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hold {
     /// The incident the units serve, or the id of the lease that holds them.
@@ -103,7 +103,7 @@ pub struct Assignment {
     pub expires_at_ms: u64,
 }
 
-/// What a lease is on (DL-089).
+/// What a lease is on (DL-090).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ClaimItem {
     /// Units of a resource; held as a [`Hold`] on the resource.
@@ -122,7 +122,7 @@ impl ClaimItem {
 }
 
 /// A client's time-limited claim on a resource's units or an incident's
-/// response task (spec p. 3; design log DL-088, DL-089).
+/// response task (spec p. 3; design log DL-089, DL-090).
 ///
 /// A lease on a resource is backed by a [`Hold`] on the resource with the
 /// lease's id, so `capacity == available + Σ holds.units` covers leases too
@@ -169,7 +169,7 @@ pub struct Lease {
     /// The log position of the entry that granted the lease. Set by every
     /// node when it applies that entry (0 in the plan's write), and kept by
     /// later writes. A speculative claim can be put in `Reconciling` only
-    /// with a lease granted after the version it saw (DL-089).
+    /// with a lease granted after the version it saw (DL-090).
     pub granted_at: Version,
 }
 
@@ -206,7 +206,7 @@ pub enum Op {
     /// Committed like any other write; applied by `crates/directory`.
     Presence(PresenceOp),
     /// Claim `units` of a resource for a time-limited lease (spec p. 3,
-    /// design log DL-088, DL-089). The units become a hold on the resource,
+    /// design log DL-089, DL-090). The units become a hold on the resource,
     /// like an assignment's, until the lease ends.
     ///
     /// `seen_version` is `None` for a claim made online: it is refused if
@@ -223,7 +223,7 @@ pub enum Op {
         seen_version: Option<Version>,
     },
     /// Claim the response task of an open incident: one responder at a time
-    /// (DL-089). Online and speculative as for [`Op::ClaimResource`].
+    /// (DL-090). Online and speculative as for [`Op::ClaimResource`].
     ClaimTask {
         incident: IncidentId,
         lease_ms: u64,
@@ -263,7 +263,7 @@ pub enum Query {
     /// One lease as of the request's time: `None` once it has ended.
     Lease(LeaseId),
     /// The live leases on one item, those in `Reconciling` included, as of
-    /// the request's time (DL-089).
+    /// the request's time (DL-090).
     Claims(ClaimItem),
 }
 
@@ -300,7 +300,7 @@ pub struct Changes {
     pub incidents: Vec<(Incident, crate::ids::Seq)>,
     pub resources: Vec<(ResourceOffer, crate::ids::Seq)>,
     pub assignments: Vec<(Assignment, crate::ids::Seq)>,
-    /// Leases on the items in `zones` (DL-089), as last written: a pair in
+    /// Leases on the items in `zones` (DL-090), as last written: a pair in
     /// `Reconciling` shows in the catch-up too. A lease past its expiry has
     /// ended, though it is listed until a prune.
     pub leases: Vec<(Lease, crate::ids::Seq)>,
@@ -349,7 +349,7 @@ pub enum Write {
     /// Insert or replace a lease. A new lease is written beside its item, so
     /// the item's version orders it with every other claim on the item; every
     /// lease also has its own version, which orders the operations on it
-    /// (DL-089).
+    /// (DL-090).
     PutLease(Lease),
     /// End a lease: released, or dropped when its `Reconciling` pair was
     /// resolved.
@@ -372,7 +372,7 @@ pub enum OpResult {
     Claimed(Lease),
     /// The speculative claim was committed, but the item was already held:
     /// both leases are now in `Reconciling`, recorded with each other, until
-    /// the owner decides, one is released, or they expire (DL-089).
+    /// the owner decides, one is released, or they expire (DL-090).
     Reconciling(Lease),
     Lease(Option<Lease>),
     Leases(Vec<Lease>),

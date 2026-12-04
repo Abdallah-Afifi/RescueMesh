@@ -10,7 +10,7 @@ The project is graded on distributed-systems design, measurement and documentati
 |---|---|---|
 | 0. Election algorithms survey | 4 Oct 2026 | Submitted. Revised after review (version 2). |
 | 1. Cloud processing, load balancing, fault tolerance | 4 Nov 2026, 8 PM | Implemented and integrated in `rm-node`; reviewed and fixed before deployment (design log DL-066 to DL-073). Next: runs on the six machines, see `docs/deployment.md`. |
-| 2. Discovery, P2P, offline reconciliation | 5 Dec 2026, 8 PM | In progress (`docs/phase2-plan.md`). Done: the replicated directory (C), the catch-up read, `rm-ctl directory`/`find`, the presence workload and sweep (A), offline operation with outbox replay, catch-up and conflict detection (E, completed in integration: DL-087), claims and leases on resources and tasks with speculative offline claims and a visible `Reconciling` state (D, integrated: DL-088, DL-089). Open: peer layer (B). |
+| 2. Discovery, P2P, offline reconciliation | 5 Dec 2026, 8 PM | In progress (`docs/phase2-plan.md`). Done: the replicated directory (C), the catch-up read, `rm-ctl directory`/`find`, the presence workload and sweep (A), offline operation with outbox replay, catch-up and conflict detection (E, completed in integration: DL-087), claims and leases on resources and tasks with speculative offline claims and a visible `Reconciling` state (D, integrated: DL-089, DL-090). Open: peer layer (B). |
 
 ## Where things are
 
@@ -45,7 +45,7 @@ cargo run -p node -- --config config/local.toml --id 1  # one cloud node
 |---|---|---|
 | `crates/proto` | shared | Types, messages, traits, config, event schema. Changes need a design-log entry. |
 | `crates/replication` | A | Replicated log, coordinator election, view, rejoin, fault injection. Fully tested (see design log DL-037). |
-| `crates/incident` | D | Incident service: data model, deterministic planner (priority, Hungarian assignment, responder list, route), replicated state (DL-020, DL-056 to DL-063, DL-071, DL-072); Phase 2 claims, leases and `Reconciling` (DL-088, DL-089) |
+| `crates/incident` | D | Incident service: data model, deterministic planner (priority, Hungarian assignment, responder list, route), replicated state (DL-020, DL-056 to DL-063, DL-071, DL-072); Phase 2 claims, leases and `Reconciling` (DL-089, DL-090) |
 | `crates/directory` | C | Phase 2 Discovery/Presence Service: the replicated directory, its rules and indexes, the client agent (DL-078 to DL-081, DL-085). |
 | `crates/selection` | C | Executor selection: MWBE score, baseline policies, request table, claims, load knob (see design log DL-038). |
 | `crates/node` | A–D | Core task `NodeTask` (replication + selection + planning pool, DL-052); runtime, transport, heartbeats and φ-accrual failure detector (B, DL-053–055, `docs/workstream-b.md`); the planning pool (D, DL-060); the cloud node binary `rm-node` |

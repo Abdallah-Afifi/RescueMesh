@@ -1,4 +1,4 @@
-"""Claims and conflicts (Phase 2, workstream D; design log DL-089).
+"""Claims and conflicts (Phase 2, workstream D; design log DL-090).
 
     python analysis/phase2_claims.py results/raw/conflict --out results/summary/conflict
 
@@ -249,7 +249,7 @@ def write_outputs(rows, summary, out: Path):
         for r in rows:
             f.write(",".join(str(r[k]) for k in keys) + "\n")
     lines = [
-        "# Claims and conflicts (workstream D, DL-089)",
+        "# Claims and conflicts (workstream D, DL-090)",
         "",
         "Means over seeds with 95% Student-t intervals. Time in Reconciling is split by how",
         "the pair ended: the owner's resolution (owners look every "

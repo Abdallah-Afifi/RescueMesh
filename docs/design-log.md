@@ -1099,9 +1099,9 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
 - Consequence of the fresh replay timestamp, not a bug: a report or offer queued offline is stored with the replay time as its report time, so its TTL or lease starts at the replay. It lives up to the time offline plus the reconciliation delay longer than the user asked, about 20–30 s in the sweeps. Everything still goes through the log, so the nodes agree.
 - Known, not fixed (stats only, suspected in review, not reproduced): if `go_offline` lands while a reconnect is finishing its last catch-up, a second reconnect can begin before the first clears the episode's totals. The second episode's counts can then be merged into or wiped by the first's. The outbox is not affected, since entries are removed by id. `rm-loadgen` calls these in sequence, so its numbers cannot be affected.
 
-## DL-088. Leases, speculative claims and reconciling (workstream D)
+## DL-089. Leases, speculative claims and reconciling (workstream D)
 
-- Date: 2026-12-03. Status: proposed (D); superseded in part by DL-089. Written as DL-078 on the workstream branch and renumbered at integration, since DL-078 is the presence write path. Phase 2 plan, decision 8. Kept as written; DL-089 records what the integration review changed.
+- Date: 2026-12-03. Status: proposed (D); superseded in part by DL-090. Written as DL-078 on the workstream branch and renumbered at integration, since DL-078 is the presence write path and DL-088 the peer layer (B). Phase 2 plan, decision 8. Kept as written; DL-090 records what the integration review changed.
 - A new op family lets a client claim units of a resource for a client-held lease: `ClaimResource`, `RenewLease`, `ReleaseLease`, and `ResolveReconciling` for the resource owner. The claim path is the planner path: pure functions in `crates/incident/src/claims.rs`, routed from `planner::plan`, applied by `state::apply` through two new writes `PutLease` and `DeleteLease`.
 - One invariant keeps the units safe:
   - `capacity == available + Σ holds.units + Σ active leases.units`.
@@ -1123,9 +1123,9 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - `ResolveReconciling` only names a pair; three-way reconciling is left out and would need another visit to the policy.
   - A speculative claim that arrives after a resource has been pruned is refused; there is no reconciliation against a pruned resource.
 
-## DL-089. Claims integrated: leases as holds, every claim writes its item, task claims, speculative claims from the client
+## DL-090. Claims integrated: leases as holds, every claim writes its item, task claims, speculative claims from the client
 
-- Date: 2026-12-04. Status: agreed (A, integrating D at the team's request). Phase 2 plan, decisions 8 to 10; spec p. 3 ("resources and response tasks should be claimable through a time-limited lease or reservation"). Workstream D's branch (Youssef, commit `0dc61ed`, DL-088) was merged with its operations, its policy and its tests. Reviewed at integration, it had these problems:
+- Date: 2026-12-04. Status: agreed (A, integrating D at the team's request). Phase 2 plan, decisions 8 to 10; spec p. 3 ("resources and response tasks should be claimable through a time-limited lease or reservation"). Workstream D's branch (Youssef, commit `0dc61ed`, DL-089) was merged with its operations, its policy and its tests. Reviewed at integration, it had these problems: Commit messages on the integration branch call this entry DL-089 and Youssef's DL-088: both moved up one when workstream B's DL-088 reached `main` first.
   - **Over-commit.** A claim wrote only its lease, so the resource's version did not change. The coordinator checks only the versions of what a plan read (I3), so two claims planned against the same state both committed, and together took more units than the resource had. The planner did not count leases either: it gave leased units to incidents.
   - **Pairs that never ended.** Releasing one lease of a pair left the other marked `reconciling_with` a lease that no longer existed. Expiry did the same. A renewal could extend a pair past its first claim. A pair counted the smaller id's units, which is wrong when the two claims differ.
   - **No task claims,** which the spec and plan both ask for.

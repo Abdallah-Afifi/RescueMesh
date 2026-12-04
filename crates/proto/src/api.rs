@@ -34,7 +34,7 @@ pub struct Snapshot {
     pub incidents: BTreeMap<IncidentId, (Incident, Version)>,
     pub resources: BTreeMap<ResourceId, (ResourceOffer, Version)>,
     pub assignments: BTreeMap<(IncidentId, ResourceId), Assignment>,
-    /// Every lease not yet pruned, by id (Phase 2, DL-088, DL-089). A lease
+    /// Every lease not yet pruned, by id (Phase 2, DL-089, DL-090). A lease
     /// past its expiry has ended, though it stays here until a prune.
     pub leases: BTreeMap<LeaseId, (Lease, Version)>,
 }

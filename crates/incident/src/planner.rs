@@ -1006,7 +1006,7 @@ impl Planner for IncidentPlanner {
                     result: OpResult::Accepted,
                 }
             }
-            // Claims and leases (Phase 2, DL-089): `crate::claims`.
+            // Claims and leases (Phase 2, DL-090): `crate::claims`.
             Op::ClaimResource { .. } | Op::ClaimTask { .. } => crate::claims::claim(snap, req, now),
             Op::RenewLease { .. } => crate::claims::renew(snap, req, now),
             Op::ReleaseLease { .. } => crate::claims::release(snap, req, now),

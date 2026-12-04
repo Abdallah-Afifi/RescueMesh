@@ -1,5 +1,5 @@
 //! Claims, leases and `Reconciling` (Phase 2, workstream D; design log
-//! DL-088 and DL-089).
+//! DL-089 and DL-090).
 //!
 //! A client claims units of a resource, or the response task of an open
 //! incident, for a time-limited lease. Every function here is a pure plan,

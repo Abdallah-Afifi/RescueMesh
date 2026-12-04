@@ -56,7 +56,7 @@ enum Item {
     Incident(IncidentId),
     Resource(ResourceId),
     Assignment(IncidentId, ResourceId),
-    /// In its item's zone (DL-089).
+    /// In its item's zone (DL-090).
     Lease(LeaseId),
 }
 
@@ -468,7 +468,7 @@ impl StateMachine for State {
     /// shows the units free at that time, expired holds released. An
     /// incident or resource already pruned is unknown (`None`). Leases are
     /// judged at `plan_time` of that timestamp instead, as plans judge them
-    /// (`claims`, DL-089).
+    /// (`claims`, DL-090).
     fn query(&self, req: &Request) -> OpResult {
         let now = req.sent_at_ms;
         match &req.op {
@@ -493,7 +493,7 @@ impl StateMachine for State {
             ),
             // Leases are judged at a plan's kind of time, so a query and a
             // plan agree on which are live even while the committed clock
-            // lags (`claims`, DL-089).
+            // lags (`claims`, DL-090).
             proto::Op::Query(Query::Lease(id)) => {
                 let now = plan_time(&self.snap, now);
                 OpResult::Lease(

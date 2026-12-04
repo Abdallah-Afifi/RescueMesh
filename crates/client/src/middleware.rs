@@ -863,7 +863,7 @@ impl Client {
     /// Like [`Client::submit`], logged under `phase` instead of the
     /// middleware's, so the analysis leaves it out of the workload's latency
     /// and throughput: the load generator's own bookkeeping, such as an
-    /// owner looking for pairs in `Reconciling` (DL-089).
+    /// owner looking for pairs in `Reconciling` (DL-090).
     pub async fn submit_as(&self, op: Op, phase: &'static str) -> Result<Completed, SubmitError> {
         self.submit_tagged(op, Instant::now(), Some(phase)).await
     }
@@ -934,7 +934,7 @@ impl Client {
                 // (the replay is idempotent, I1), its number outstanding
                 // until then. If the link is already up again, send it again.
                 // A claim already sent stays an online claim: it may have
-                // been committed as one (DL-089).
+                // been committed as one (DL-090).
                 (Err(SubmitError::WentOffline { .. }), Some(m))
                     if ctx.req.op.is_write() && !matches!(ctx.req.op, Op::Presence(_)) =>
                 {
@@ -985,7 +985,7 @@ impl Client {
     /// Puts a write in the outbox, keeping its sequence number outstanding;
     /// false if the link is up again and nothing was queued.
     ///
-    /// A claim made while the link is down is speculative (DL-089): it
+    /// A claim made while the link is down is speculative (DL-090): it
     /// carries the version of its item in the cache, 0 if the cache does not
     /// hold it, and is labelled as such in its `offline_queued` event.
     /// A claim that was already sent once is queued as it was sent
@@ -1131,7 +1131,7 @@ impl Middleware {
     }
 
     /// The `lease_claim` event for a claim, renewal, release or resolution
-    /// that was answered (DL-089); nothing for other operations.
+    /// that was answered (DL-090); nothing for other operations.
     /// `version_changed` is known only for a speculative claim replayed on
     /// reconnection.
     fn log_claim(
