@@ -79,6 +79,8 @@ struct Run {
     hist: Mutex<LatencyHist>,
     /// What claims aim at, refreshed from the cache (DL-090).
     targets: RwLock<Targets>,
+    /// The peer layer, with `--p2p` (DL-091).
+    p2p: std::sync::OnceLock<Arc<crate::p2p::P2p>>,
 }
 
 impl Run {
@@ -120,6 +122,8 @@ async fn issue(
 ) {
     let measuring = mw.phase() == Phase::Measure;
     run.bump(measuring, Field::Started, 1);
+    // What a committed write shares with the zone's peers (DL-091).
+    let shared = run.p2p.get().map(|p| (p.clone(), op.clone(), now_ms()));
     let result = match scheduled {
         Some(at) => user.client.submit_at(op, at).await,
         None => user.client.submit(op).await,
@@ -127,6 +131,17 @@ async fn issue(
     match result {
         Ok(done) => {
             run.bump(measuring, Field::Ok, 1);
+            if let Some((p2p, op, at)) = shared {
+                let items = crate::p2p::shared(&op, &done, at);
+                if !items.is_empty() {
+                    let user = done.req.client;
+                    tokio::spawn(async move {
+                        for (zone, payload) in items {
+                            p2p.publish(user, zone, payload).await;
+                        }
+                    });
+                }
+            }
             run.bump(measuring, Field::Retries, u64::from(done.attempts - 1));
             if matches!(done.result, OpResult::Refused(_)) {
                 run.bump(measuring, Field::Refused, 1);
@@ -496,6 +511,7 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
         measure: AtomicCounts::default(),
         hist: Mutex::new(LatencyHist::new()),
         targets: RwLock::new(Targets::default()),
+        p2p: std::sync::OnceLock::new(),
     });
     let users: Vec<Arc<User>> = (0..params.users)
         .map(|u| {
@@ -514,8 +530,19 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
         })
         .collect();
     // Phase 2: each user's registration in the directory (DL-084).
+    // Phase 2 peer layer (workstream B, DL-091): one listener per process,
+    // whose address is the endpoint every user of the process registers.
+    let peer = if params.p2p {
+        let seed = seed_from(&[params.seed, u64::from(machine), u64::from(process), 0x9EE2]);
+        Some(crate::p2p::P2p::start(&cfg, machine, process, seed, log.clone()).await?)
+    } else {
+        None
+    };
     let presences: Vec<_> = if params.presence {
-        let endpoint = crate::presence::endpoint_for(machine, process);
+        let endpoint = match &peer {
+            Some((node, _)) => node.listen_addr().to_owned(),
+            None => crate::presence::endpoint_for(machine, process),
+        };
         users
             .iter()
             .map(|u| {
@@ -554,6 +581,43 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
             user: u32::MAX,
         }))
     });
+    let peer_tasks: Vec<tokio::task::JoinHandle<()>> = match peer {
+        Some((node, deliveries)) => {
+            if let Some(m) = mw.offline_manager() {
+                // Peer traffic obeys the same offline switch (decision 11).
+                node.attach_offline_gate(m);
+            }
+            let by_user = users
+                .iter()
+                .zip(&presences)
+                .map(|(u, p)| (u.client.id(), p.clone()))
+                .collect();
+            let p2p = Arc::new(crate::p2p::P2p::new(
+                node.clone(),
+                &cfg,
+                by_user,
+                log.clone(),
+            ));
+            let _ = run.p2p.set(p2p.clone());
+            let rng = Mutex::new(Rng::new(seed_from(&[
+                params.seed,
+                u64::from(machine),
+                u64::from(process),
+                0xACC,
+            ])));
+            let stop = Arc::new(AtomicBool::new(false));
+            vec![
+                tokio::spawn(crate::p2p::acknowledge(
+                    node,
+                    deliveries,
+                    params.p2p_ack_permille,
+                    rng,
+                )),
+                tokio::spawn(crate::p2p::zones_loop(p2p, Duration::from_secs(5), stop)),
+            ]
+        }
+        None => Vec::new(),
+    };
     if let Some(reader) = &offline {
         // Start from the cloud's current state, so the first catch-up after
         // an episode fetches only what that episode missed.
@@ -625,6 +689,7 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
                     load,
                     stop.clone(),
                     rng,
+                    run.p2p.get().cloned(),
                 ))
             })
             .collect()
@@ -749,6 +814,30 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
     }
     phases.abort();
     sampler.abort();
+    // The peer layer stays up to the end of the drain, the same time in
+    // every process, so updates held for a process still offline when the
+    // load ends can reach it once it is back.
+    if run.p2p.get().is_some() {
+        sleep_until_ms(measure_end + params.drain_secs * 1_000).await;
+    }
+    // The peer layer's counters, then it stops (its tasks with it).
+    let peer_counts: BTreeMap<String, u64> = match run.p2p.get() {
+        Some(p2p) => {
+            let c = p2p
+                .node
+                .stats()
+                .fields()
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect();
+            p2p.node.shutdown();
+            c
+        }
+        None => BTreeMap::new(),
+    };
+    for t in peer_tasks {
+        t.abort();
+    }
     let net = mw.net().stats();
     let summary = WorkerSummary {
         machine,
@@ -767,6 +856,9 @@ pub async fn run(args: WorkerArgs) -> io::Result<WorkerSummary> {
         events_dropped: 0,
         send_dropped: net.send_dropped.load(Ordering::Relaxed),
         reconnects: net.reconnects.load(Ordering::Relaxed),
+        cloud_tx_bytes: net.tx_bytes.load(Ordering::Relaxed),
+        cloud_rx_bytes: net.rx_bytes.load(Ordering::Relaxed),
+        peer: peer_counts,
     };
     mw.shutdown();
     log.finish();

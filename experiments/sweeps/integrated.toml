@@ -1,0 +1,73 @@
+# Phase 2, workstream A (Phase 2 plan, "Planned sweeps"): the Phase 1 load
+# levels with the whole Phase 2 workload at once, and the coordinator
+# silenced for 10 s, 15 s into the measured window.
+#
+#   experiments/docker/lab.sh ctl python3 experiments/run_sweep.py experiments/sweeps/integrated.toml \
+#       --machines experiments/machines.docker.toml --base-config config/docker.toml --out results/raw/integrated
+#   python analysis/analyze.py results/raw/integrated --out results/summary/integrated      # latency, failover
+#   python analysis/presence.py results/raw/integrated --out results/summary/integrated-directory  # agreement
+#   python analysis/phase2_p2p.py, phase2_offline.py, phase2_claims.py likewise
+#
+# Every client process (4 per client machine, 50 users each) runs:
+#   - the Phase 1 operations, with claims on resources and tasks (DL-090);
+#   - presence: each user registers, refreshes every 10 s, moves about once
+#     a minute and asks a discovery question about every 30 s (DL-084);
+#   - the peer layer: committed reports published to the zone's followers,
+#     one in ten acknowledged (DL-091);
+#   - offline episodes: one process in four goes offline for 10 s about
+#     every 30 s, and reconciles on its return (DL-087).
+# Loads 200, 500 and 1,000 ops/s, as the Phase 1 failure sweep. Reports:
+# latency and failover (analyze.py), the three directories' agreement after
+# the coordinator rejoins (presence.py), and each workstream's own measures.
+#
+# 3 configurations x 5 seeds = 15 runs of about 100 s: ABOUT 30 MIN.
+name = "integrated"
+base_config = "config/cluster.toml"
+seeds = [1, 2, 3, 4, 5]
+warmup_secs = 15
+duration_secs = 50
+# Long enough for a process offline at the end to reconnect and replay.
+drain_secs = 30
+settle_secs = 3
+x_name = "offered load, Phase 2 workload, during a 10 s silence (ops/s)"
+
+[loadgen]
+processes = 4
+users = 50
+mode = "open"
+mix = "report=50,offer=15,update=10,query=5,claim=15,task=5"
+presence = true
+move_every_secs = 60
+discover_every_secs = 30
+p2p = true
+p2p_ack_permille = 100
+offline_secs = 10
+offline_every_secs = 30
+offline_processes = 1
+cache_sync_secs = 2
+claim_targets = 8
+
+[config]
+"inject.enabled" = false
+"policy.ranker" = "mwbe_cached"
+
+[[run]]
+label = "r200"
+series = "Phase 2 workload, coordinator silenced"
+x = 200
+loadgen = { rate = 200 }
+failure = [{ at_s = 15, target = "coordinator", duration_ms = 10000 }]
+
+[[run]]
+label = "r500"
+series = "Phase 2 workload, coordinator silenced"
+x = 500
+loadgen = { rate = 500 }
+failure = [{ at_s = 15, target = "coordinator", duration_ms = 10000 }]
+
+[[run]]
+label = "r1000"
+series = "Phase 2 workload, coordinator silenced"
+x = 1000
+loadgen = { rate = 1000 }
+failure = [{ at_s = 15, target = "coordinator", duration_ms = 10000 }]

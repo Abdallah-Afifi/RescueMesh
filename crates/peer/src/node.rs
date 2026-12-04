@@ -75,8 +75,11 @@ pub trait OfflineGate: Send + Sync {
 }
 
 impl OfflineGate for client::offline::OfflineManager {
+    /// Off until the link is Online again: while it reconnects, the cloud's
+    /// catch-up and the outbox replay come first, and the peers' pending
+    /// updates after them (plan decision 9's order; DL-091).
     fn is_offline(&self) -> bool {
-        self.link() == client::offline::Link::Offline
+        self.link() != client::offline::Link::Online
     }
 }
 
@@ -225,16 +228,22 @@ impl PeerNode {
         let (tx, rx) = mpsc::unbounded_channel();
         let p = &opts.cfg;
         let core = Core {
-            d: Disseminator::new(opts.proc, p, opts.seed),
+            // Update numbers start from the start time in microseconds, so a
+            // restarted process's ids never repeat ones its peers still
+            // remember as seen (DL-091).
+            d: Disseminator::new(opts.proc, p, opts.seed).with_seq_base(now_ms() * 1_000),
             links: BTreeMap::new(),
             peers: BTreeMap::new(),
             pending: PendingStore::new(p.retention, p.pending_max_destinations, p.pending_max_ms),
             writers: HashMap::new(),
+            // The start time too, so a process restarted on the same port
+            // with the same seed does not reuse its old stream ids (DL-091).
             next_stream: (client::rng::seed_from(&[
                 opts.seed,
                 u64::from(opts.proc.machine),
                 u64::from(opts.proc.process),
                 u64::from(local.port()),
+                now_ms(),
             ]) as u32)
                 | 1,
             offline: false,
@@ -864,6 +873,16 @@ impl PeerNode {
             PeerMsg::Hello(h) => {
                 c.d.on_hello(&h);
                 if !h.reply {
+                    // A fresh hello: the peer is back (from offline, a
+                    // restart, or a probe). Resend what waits for it at once
+                    // rather than at the next backed-off retransmission, or
+                    // a short silence ends in a false Down (DL-091).
+                    let rto = self.0.cfg.retransmit_ms;
+                    if let Some(l) = c.links.get_mut(&from)
+                        && l.stalled(now, rto)
+                    {
+                        l.resend_now();
+                    }
                     let reply = self.hello(c, true);
                     self.push(c, from, reply, now);
                 }

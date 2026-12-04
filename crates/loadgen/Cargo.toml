@@ -17,6 +17,8 @@ path = "src/bin/stub.rs"
 [dependencies]
 proto.workspace = true
 client.workspace = true
+# Workstream B's peer layer, run by every worker with --p2p (DL-091).
+peer = { path = "../peer" }
 # The presence workload checks endpoint lengths against the directory's limit.
 directory.workspace = true
 clap.workspace = true
@@ -24,6 +26,11 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["process", "signal"] }
 sysinfo.workspace = true
+
+[dev-dependencies]
+# The peer-layer test starts three real cloud nodes, as rm-node does.
+node = { path = "../node" }
+incident.workspace = true
 
 [lints]
 workspace = true

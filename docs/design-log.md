@@ -1101,7 +1101,7 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
 
 ## DL-088. Peer transport and bounded dissemination: one listener per process, acknowledged streams, gossip with a direct baseline, pending updates
 
-- Date: 2026-12-04. Status: proposed (B, Hanna); for review by C (review ring) and A (integration). Phase 2 plan, decisions 5, 6 and 7, and the interfaces "Peer messages" (B → C, D, E), "Offline switch" (E → B) and "Config `[p2p]`". Adds `crates/peer`; changes `proto` (new module `peer`, `[p2p]` config, eight event kinds, all additive; `PROTOCOL_VERSION` unchanged, since the cloud channels did not change). Details: `docs/workstream-b-phase2.md`.
+- Date: 2026-12-04. Status: proposed (B, Hanna); reviewed and amended at integration by DL-091, which also corrects the offline rows of the loopback measurement below. Phase 2 plan, decisions 5, 6 and 7, and the interfaces "Peer messages" (B → C, D, E), "Offline switch" (E → B) and "Config `[p2p]`". Adds `crates/peer`; changes `proto` (new module `peer`, `[p2p]` config, eight event kinds, all additive; `PROTOCOL_VERSION` unchanged, since the cloud channels did not change). Details: `docs/workstream-b-phase2.md`.
 - Decision:
   - **Endpoints (decision 5, as recommended).** One `PeerNode` per client process, listening on one TCP port. That `host:port` is the presence endpoint of every user of the process; a user is named by its `ClientId`, whose `(machine, process)` is its process (`ProcId::of`).
   - **Transport.** One outbound connection per peer process, frames as on the cloud channels (4-byte length, postcard). Reliability is the nodes' link design (DL-014, DL-054) carried over to `PeerFrame`: numbered streams, cumulative `ack_up_to`, retransmission after 200 ms with doubling to 1.6 s, duplicates dropped, bare acks after 20 ms. A new stream always opens with a hello, so a restarted process is accepted, and a stray frame of an old stream cannot reset the receiver.
@@ -1257,3 +1257,51 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - Not re-measured. The first changes only what the clock is fed, and reports set its median in the sweep. The resolution retry may move some pairs from "ended at expiry" to "resolved by the owner". A resolution queued offline and replayed later still logs no `lease_resolved`, so it counts as an expiry.
 - Fixed after the final review of the PR: **a late renewal of a task lease could take the task back.** A task has no hold for a newer claim to take, so a renewal planned at an earlier time than a claim that found the lease over still extended it, and the task had two responders. A task renewal is now refused if another live lease holds the task, and it reads and writes the incident as a claim does, so the two cannot both commit (`a_late_renewal_cannot_take_back_a_task_someone_else_claimed`). Not in the measured binaries; the sweep renews no leases.
 - Limit (DL-072): a request stamped up to 5 s ahead of the committed clock can find a resource lease already expired, release its hold and give the units away up to 5 s before the holder's own view of the expiry. Leases are as exact as the clients' clocks.
+
+## DL-091. Peer layer integrated: crate root, review fixes, rm-loadgen runs it, demo step 7, lab measurements
+
+- Date: 2026-12-04. Status: agreed (A, integrating B at the team's request). Phase 2 plan, decisions 5–7, 9 and 11; spec p. 3 (direct P2P after discovery, bounded dissemination, pending updates) and p. 6 (the "Direct P2P exchange" scenario).
+- **The push.** Workstream B (Hanna, DL-088) reached `main` without review and without the crate root. `crates/peer/src/lib.rs` was missing, so `main` did not build. It was added (PR #6), with the modules and re-exports that the crate's code, its tests and `rm-peer-bench` use. `docs/workstream-b-phase2.md`, cited by DL-088, was missing too; it is now written.
+- **Review findings, fixed:**
+  - **A short silence ended in a false Down.** A peer offline for less than the 3 s timeout got nothing resent when it came back: the sender's backed-off retransmission fired only after it returned. The receiver could not acknowledge past the gap, so the sender marked it Down, held its updates and sent them twice. A fresh hello now makes the sender resend at once if the link to that peer has waited one retransmission interval without progress. Regression test: `a_peer_back_from_a_short_silence_is_resent_to_at_once_not_marked_down`.
+  - **Held once per user.** An unreachable process was held for once per user that follows the zone. A process with 200 followers stored each update 200 times, against `R` and the 4,096-addressee cap, and received 199 duplicates. It is now held for once per process; that process delivers to all its followers, as the dissemination already did (`an_unreachable_process_is_held_for_once_however_many_users_follow`).
+  - **Restarts reused ids.** A restarted process numbered its updates from 1 again, and its peers dropped them as already seen for 60 s. Its stream ids were derived from the seed and port only. Both now include the process's start time.
+  - **Peer traffic resumed while the link was Reconnecting,** before the cloud's catch-up and the outbox replay. Decision 9 puts the peers' pending updates last. The offline gate now waits for Online.
+  - **The gossip bound in the docs** was `1 + f + … + f^(h-1)`; it is `f + f² + … + f^h` sends.
+- **The loopback offline rows** (DL-088, "a quarter of the processes offline for a third of each run") measured the first bug, not holding for an offline peer. The bench shortened the peer timeout to 1 s, and every offline window (200 updates at 300/s, 0.67 s) was shorter than that. The lab sweep below measures offline peers at 10 s with the default timeouts.
+- **Known, not fixed:**
+  - `ack_up_to` does not name the stream it acknowledges, so an acknowledgment of an old stream still in flight can acknowledge messages of a new one; the peer timeout recovers the link.
+  - `Subscribe` replaces a user's zones and can arrive out of order after a silence.
+  - Zones a user declared are not forgotten when its process leaves.
+  - See `docs/workstream-b-phase2.md`, "Known limits".
+- **In `rm-loadgen`** (`crates/loadgen/src/p2p.rs`, `--p2p` with `--presence`):
+  - **Endpoint:** each worker runs one `PeerNode` at an address of its machine the cloud can reach, which is its users' presence endpoint; users follow their zone, and their new zone when they move.
+  - **Incident summaries:** a committed report is published by its user to the zone's followers, found through the directory (one read per zone every 2 s at most).
+  - **Acknowledgments:** a follower acknowledges one summary in ten.
+  - **Logging:** `p2p_zones` every 5 s, so the analysis knows who should have received each update. Worker summaries carry the peer counters and the client-to-cloud bytes.
+- **Demo step 7** (`rm-loadgen p2p-demo`):
+  - discovery through the directory;
+  - incident summaries with a 2 KB photo and an acknowledgment, directly between two processes;
+  - one update held for the offline process and delivered on its return;
+  - a resource offer;
+  - the bytes. In one illustrative local run, about 43 KB went between the peers, and the only cloud traffic after discovery was presence refreshes. This is not a committed measurement.
+- **A second review (read-only, same day), fixed before any lab measurement:**
+  - **Measurement:**
+    - The analysis dropped the run without the peer layer, so the bytes comparison had no baseline.
+    - It mixed held deliveries into the live latency.
+    - It did not check B's "done when": no update delivered twice by a process, and no hop past `h`.
+    - It compared the clients' whole-run bytes.
+
+    It now:
+    - keeps the baseline;
+    - reports live and held latency apart, the number of updates delivered more than once, and the largest hop;
+    - compares, over the measured window, the nodes' received bytes per client request with and without the peer layer, against the peer bytes.
+  - **End of run.** Workers stopped the peer layer about 1 s after the load, so updates held for a process still offline then were lost and counted as misses. The peer layer now stays up to the end of the drain in every process.
+  - **Resource dissemination** (spec p. 3, "incident/resource dissemination"; decision 7). Only reports were shared. A committed offer is now published as a resource offer, and each assignment a plan made as an assignment update.
+  - **The resend on a fresh hello reset the failure timer,** delaying Down for a peer that answers hellos but never acknowledges. It now resends without touching the timer.
+  - **The demo** now checks that B is in the directory's answer, and says the cloud bytes it shows are presence refreshes.
+  - **Tests:** `crates/loadgen/tests/p2p.rs` runs two workers with `--p2p` against three real nodes. They exchange incident summaries, resource offers and acknowledgments, and no node logs a peer event.
+- **Measurements:** `experiments/sweeps/p2p.toml` and `analysis/phase2_p2p.py`; the lab results are to come, from the final runs on the merged code.
+  - `f` and `h` vary together, and `f` alone at 24 processes. The loopback sweep (`results/summary/p2p/`) varies `h` alone.
+  - Runs with the peer layer also make discovery reads, up to one per zone every 2 s per process. These count as client requests at the nodes, so the nodes' bytes per request show the direction, not an exact zero. The direct evidence that peer payloads never reach the nodes is that no node logs a peer event (`crates/loadgen/tests/p2p.rs`), and the nodes' counters in `crates/peer/tests/cloud.rs`.
+

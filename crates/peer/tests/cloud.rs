@@ -437,7 +437,7 @@ async fn the_offline_switch_of_the_middleware_also_silences_the_peer_layer() {
     );
 
     // Reconnect as workstream E does: catch up with the cloud, replay, go
-    // online. The peer layer resumes as soon as the link leaves Offline.
+    // online. The peer layer resumes once the link is Online (DL-091).
     let reader = b.mw.client(user(2, 2));
     b.mw.reconnect(&reader).await.expect("reconnected");
     let mut got = Vec::new();

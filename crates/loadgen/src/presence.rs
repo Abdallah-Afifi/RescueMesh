@@ -114,7 +114,13 @@ pub fn presence(
 /// One user's presence from registration until `stop`, then it leaves.
 /// Failures are left to the refresher, which registers again once a whole
 /// lease has passed with nothing committed.
-pub async fn run_user(p: Arc<Presence>, load: PresenceLoad, stop: Arc<AtomicBool>, mut rng: Rng) {
+pub async fn run_user(
+    p: Arc<Presence>,
+    load: PresenceLoad,
+    stop: Arc<AtomicBool>,
+    mut rng: Rng,
+    peer: Option<Arc<crate::p2p::P2p>>,
+) {
     time::sleep(Duration::from_millis(rng.below(load.spread_ms.max(1)))).await;
     if stop.load(Ordering::Relaxed) {
         return;
@@ -131,7 +137,12 @@ pub async fn run_user(p: Arc<Presence>, load: PresenceLoad, stop: Arc<AtomicBool
             if to == here {
                 to = ZoneId((here.0 + 1) % load.zones.max(2));
             }
-            let _ = p.move_to(to).await;
+            if p.move_to(to).await.is_ok()
+                && let Some(peer) = &peer
+            {
+                // The user follows its new zone on the peer layer too.
+                peer.moved(p.client().id(), to);
+            }
             next_move = next_at(&mut rng, load.move_every_secs);
         }
         if next_discover.is_some_and(|t| t <= now) {

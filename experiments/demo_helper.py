@@ -18,6 +18,7 @@ run by hand:
     coordinator                  print the current coordinator's id
     recovery --node N [--secs S] watch N go Syncing -> Active and catch up before it takes work again
     offline-watch [--tag T]      narrate the offline episodes of a tagged load (step 8)
+    p2p [--zone Z]               a scripted direct exchange between two peers (step 7)
     conflict [--offline S]       a scripted conflicting claim, one client offline (step 9)
     stop                         stop nodes and load everywhere (TERM, then KILL)
 
@@ -325,6 +326,24 @@ def cmd_offline_watch(args):
     return 0 if offline <= reconciled else 1
 
 
+def cmd_p2p(args):
+    """Demo step 7, direct P2P exchange (DL-091): `rm-loadgen p2p-demo` on the
+    first client machine, narrated as it runs. Two client processes find each
+    other in the directory and exchange updates without the cloud; one goes
+    offline and gets what was held for it when it returns."""
+    state, _, clients, _ = ctx(args)
+    h = clients[0]
+    cmd = (f'"$(pwd -P)/target/release/rm-loadgen" p2p-demo --config {state["config"]} --machine 1 '
+           f'--zone {args.zone}')
+    if h.ssh is None:
+        return subprocess.run(["bash", "-c", cmd]).returncode
+    r = h.run(cmd, check=False, timeout=120)
+    print(r.stdout, end="")
+    if r.returncode:
+        print(r.stderr, end="", file=sys.stderr)
+    return r.returncode
+
+
 def cmd_conflict(args):
     """Demo step 9, conflicting claim (DL-090): `rm-loadgen conflict` on the
     first client machine, narrated as it runs. Two clients claim one
@@ -519,6 +538,8 @@ def main(argv=None) -> int:
     p = sub.add_parser("offline-watch")
     p.add_argument("--tag", default="offline")
     p.add_argument("--secs", type=float, default=40)
+    p = sub.add_parser("p2p")
+    p.add_argument("--zone", type=int, default=5)
     p = sub.add_parser("conflict")
     p.add_argument("--zone", type=int, default=4)
     p.add_argument("--offline", type=float, default=5, help="seconds the offline client stays away")
@@ -542,7 +563,7 @@ def main(argv=None) -> int:
     return {"setup": cmd_setup, "attach": cmd_attach, "load": cmd_load, "watch": cmd_watch, "status": cmd_status, "ctl": cmd_ctl,
             "coordinator": cmd_coordinator, "silenced": cmd_silenced, "recovery": cmd_recovery,
             "preflight": cmd_preflight, "stop": cmd_stop, "offline-watch": cmd_offline_watch,
-            "conflict": cmd_conflict}[args.cmd](args)
+            "conflict": cmd_conflict, "p2p": cmd_p2p}[args.cmd](args)
 
 
 def _term(*_):

@@ -10,7 +10,7 @@ The project is graded on distributed-systems design, measurement and documentati
 |---|---|---|
 | 0. Election algorithms survey | 4 Oct 2026 | Submitted. Revised after review (version 2). |
 | 1. Cloud processing, load balancing, fault tolerance | 4 Nov 2026, 8 PM | Implemented and integrated in `rm-node`; reviewed and fixed before deployment (design log DL-066 to DL-073). Next: runs on the six machines, see `docs/deployment.md`. |
-| 2. Discovery, P2P, offline reconciliation | 5 Dec 2026, 8 PM | In progress (`docs/phase2-plan.md`). Done: the replicated directory (C), the catch-up read, `rm-ctl directory`/`find`, the presence workload and sweep (A), offline operation with outbox replay, catch-up and conflict detection (E, completed in integration: DL-087). Peer layer (B): `crates/peer`, DL-088, `docs/workstream-b-phase2.md`; not yet run by `rm-loadgen`. Claims and leases on resources and tasks, with speculative offline claims and a visible `Reconciling` state (D, integrated: DL-089, DL-090). |
+| 2. Discovery, P2P, offline reconciliation | 5 Dec 2026, 8 PM | In progress (`docs/phase2-plan.md`). Done: the replicated directory (C), the catch-up read, `rm-ctl directory`/`find`, the presence workload and sweep (A), offline operation with outbox replay, catch-up and conflict detection (E, completed in integration: DL-087). Peer layer (B): `crates/peer`, run by `rm-loadgen --p2p`, demo step 7 (DL-088, DL-091). Claims and leases on resources and tasks, with speculative offline claims and a visible `Reconciling` state (D, integrated: DL-089, DL-090). |
 
 ## Where things are
 

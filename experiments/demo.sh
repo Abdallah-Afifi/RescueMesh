@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Live demo of the four Phase 1 cloud scenarios (plus automatic injection) and
-# the Phase 2 scenarios peer discovery (step 6), offline peer (step 8) and
-# conflicting claim (step 9).
+# the Phase 2 scenarios peer discovery (step 6), direct P2P exchange
+# (step 7), offline peer (step 8) and conflicting claim (step 9).
 #
 #   experiments/demo.sh --local                 # three nodes on this machine
 #   experiments/demo.sh                         # the six machines (experiments/machines.toml,
@@ -25,6 +25,7 @@
 #   --silence-ms MS       length of the silence (default 15000, at most 20000)
 #   --skip-auto           skip step 5 (automatic fault injection by the cloud)
 #   --skip-discovery      skip step 6 (peer discovery: users in the replicated directory)
+#   --skip-p2p            skip step 7 (direct P2P exchange: discovery, then peers without the cloud)
 #   --skip-offline        skip step 8 (offline peer: outbox, catch-up, replay, conflicts)
 #   --skip-conflict       skip step 9 (conflicting claim: one claimant offline, Reconciling)
 #   --preflight / --no-preflight
@@ -45,7 +46,7 @@ set -u
 cd "$(dirname "$0")/.."
 PYTHON=${PYTHON:-python3}
 LOCAL=0; ATTACH=0; MACHINES=experiments/machines.toml; CONFIG=""; PAUSE=0; RATE=150; BURST_X=4; TOP_K=""
-KNOB_NODE=2; KNOB_THREADS=16; SILENCE=coordinator; SILENCE_MS=15000; AUTO=1; DISCOVERY=1; OFFLINE=1; CONFLICT=1; KEEP=0; PREFLIGHT=""
+KNOB_NODE=2; KNOB_THREADS=16; SILENCE=coordinator; SILENCE_MS=15000; AUTO=1; DISCOVERY=1; P2P=1; OFFLINE=1; CONFLICT=1; KEEP=0; PREFLIGHT=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -63,12 +64,13 @@ while [ $# -gt 0 ]; do
     --silence-ms) SILENCE_MS=$2; shift ;;
     --skip-auto) AUTO=0 ;;
     --skip-discovery) DISCOVERY=0 ;;
+    --skip-p2p) P2P=0 ;;
     --skip-offline) OFFLINE=0 ;;
     --skip-conflict) CONFLICT=0 ;;
     --preflight) PREFLIGHT=1 ;;
     --no-preflight) PREFLIGHT=0 ;;
     --keep) KEEP=1 ;;
-    -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
     *) echo "unknown option $1 (see --help)"; exit 2 ;;
   esac
   shift
@@ -282,6 +284,26 @@ capability, asked of every node; then a hash of each node's whole directory."
   say "the whole directory on each node: same hash at the same log position
    (under churn: at the latest checkpoint all three recorded, every 1,024 entries)"
   h ctl directory
+fi
+
+# ------------------------------------------------------------------ 7 (Phase 2)
+if [ $P2P = 1 ]; then
+  banner "7. Direct P2P exchange" \
+"Two client processes register in the directory with their peer listeners
+as endpoints. One asks the directory who is in its zone: the only cloud
+traffic of the exchange. From then on they talk directly: incident
+summaries with a photo one way, an acknowledgment back, each acknowledged
+on the peer link so nothing is lost. One process goes offline; the other
+holds what it publishes meanwhile (once per process, at most R per
+addressee, never past the update's expiry) and delivers it when it returns. The bytes show the cloud
+carried none of it."
+  if [ $ATTACH = 1 ]; then
+    say "on a client machine, with the lab's cluster config:
+   target/release/rm-loadgen p2p-demo --config $CONFIG --machine 1"
+    pause
+  else
+    h p2p
+  fi
 fi
 
 # ------------------------------------------------------------------ 8 (Phase 2)

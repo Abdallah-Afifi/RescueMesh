@@ -146,3 +146,30 @@ async fn a_peer_process_that_died_is_unreachable_and_its_updates_are_held() {
     assert_eq!((r.targets, r.held), (1, 1));
     net.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_back_from_a_short_silence_is_resent_to_at_once_not_marked_down() {
+    // B goes offline for 1.5 s, shorter than the 3 s timeout. A's backed-off
+    // retransmissions fall at 0.2, 0.6, 1.4 and 3.0 s; B's hello on return
+    // must make A resend at once, so B gets the update well before 3 s and
+    // A never marks it Down (DL-091).
+    // The default timings: a 3 s timeout, retransmissions from 200 ms.
+    let defaults = proto::config::P2pCfg {
+        strategy: Dissemination::Direct,
+        ..proto::config::P2pCfg::default()
+    };
+    let mut net = Net::start(2, defaults).await;
+    net.mesh(|_| ZoneId(1));
+    net.drain(Duration::from_millis(300)).await;
+    net.nodes[1].set_offline(true);
+    let r = net.nodes[0]
+        .publish(user(0, 1), ZoneId(1), ack(1), at(1), false)
+        .unwrap();
+    assert_eq!(r.targets, 1);
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    net.nodes[1].set_offline(false);
+    let got = net.drain(Duration::from_millis(1_000)).await;
+    assert_eq!(got[1].len(), 1, "B got it once, within 1 s of returning");
+    assert_eq!(net.nodes[0].stats().peers_down, 0, "never marked Down");
+    net.shutdown();
+}

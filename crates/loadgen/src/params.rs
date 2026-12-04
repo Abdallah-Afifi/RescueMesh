@@ -106,6 +106,17 @@ pub struct LoadParams {
     /// claim targets it owns, and resolves them, in seconds.
     #[arg(long, default_value_t = 2.0)]
     pub resolve_every_secs: f64,
+    /// Phase 2 peer layer (workstream B, DL-091): each worker runs a peer
+    /// listener, its users register its address as their endpoint, and a
+    /// committed report is published to the zone's followers directly.
+    /// Needs `--presence`. Strategy, `f` and `h` come from the config's
+    /// `[p2p]`.
+    #[arg(long)]
+    pub p2p: bool,
+    /// With `--p2p`: per thousand incident summaries received, how many a
+    /// following user acknowledges to the zone.
+    #[arg(long, default_value_t = 100)]
+    pub p2p_ack_permille: u32,
 }
 
 impl LoadParams {
@@ -156,7 +167,12 @@ impl LoadParams {
         if let Some(n) = self.offline_processes {
             v.extend(["--offline-processes".into(), n.to_string()]);
         }
+        if self.p2p {
+            v.push("--p2p".into());
+        }
         v.extend([
+            "--p2p-ack-permille".into(),
+            self.p2p_ack_permille.to_string(),
             "--claim-targets".into(),
             self.claim_targets.to_string(),
             "--claim-lease-secs".into(),
@@ -199,6 +215,12 @@ impl LoadParams {
             if !(x.is_finite() && x > 0.0) {
                 return Err(format!("{name} must be positive"));
             }
+        }
+        if self.p2p && !self.presence {
+            return Err("--p2p needs --presence: peers find each other in the directory".into());
+        }
+        if self.p2p_ack_permille > 1000 {
+            return Err("--p2p-ack-permille must be 0 to 1000".into());
         }
         if !(1..=1024).contains(&self.claim_targets) {
             return Err("--claim-targets must be 1 to 1024".into());

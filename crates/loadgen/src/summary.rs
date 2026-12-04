@@ -4,6 +4,7 @@
 
 use client::hist::{HistSnapshot, LatencyHist};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +59,15 @@ pub struct WorkerSummary {
     pub events_dropped: u64,
     pub send_dropped: u64,
     pub reconnects: u64,
+    /// Bytes this process sent to and received from the cloud nodes.
+    #[serde(default)]
+    pub cloud_tx_bytes: u64,
+    #[serde(default)]
+    pub cloud_rx_bytes: u64,
+    /// The peer layer's counters at the end (`peer::StatsSnapshot`), with
+    /// `--p2p` (DL-091).
+    #[serde(default)]
+    pub peer: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

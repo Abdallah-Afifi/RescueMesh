@@ -30,6 +30,8 @@ fn params(mode: Mode) -> LoadParams {
         claim_targets: 8,
         claim_lease_secs: 10.0,
         resolve_every_secs: 2.0,
+        p2p: false,
+        p2p_ack_permille: 100,
     }
 }
 
