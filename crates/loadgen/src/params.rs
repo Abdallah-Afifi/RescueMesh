@@ -60,12 +60,42 @@ pub struct LoadParams {
     /// exhaust the client machine's memory.
     #[arg(long, default_value_t = 20_000)]
     pub max_inflight: usize,
+    /// Phase 2: every user also registers in the directory, refreshes its
+    /// registration, and leaves at the end (the lease and refresh interval
+    /// come from the config's `[presence]`). Off by default, so the Phase 1
+    /// sweeps are unchanged.
+    #[arg(long)]
+    pub presence: bool,
+    /// With `--presence`: mean seconds between one user's zone moves
+    /// (exponentially distributed); 0 means never.
+    #[arg(long, default_value_t = 0.0)]
+    pub move_every_secs: f64,
+    /// With `--presence`: mean seconds between one user's discovery queries;
+    /// 0 means never.
+    #[arg(long, default_value_t = 0.0)]
+    pub discover_every_secs: f64,
+    /// Phase 2 offline episodes (DL-087): each client process's link goes
+    /// down for this many seconds at a time; 0 means never.
+    #[arg(long, default_value_t = 0.0)]
+    pub offline_secs: f64,
+    /// Mean seconds between the end of one episode and the start of the
+    /// next (exponential); 0 means only one episode.
+    #[arg(long, default_value_t = 0.0)]
+    pub offline_every_secs: f64,
+    /// Seconds from the start of the load to the first episode; by default
+    /// drawn like the gaps (at once if there are no gaps).
+    #[arg(long)]
+    pub offline_first_secs: Option<f64>,
+    /// While online, how often each process brings its local cache up to
+    /// date, in seconds.
+    #[arg(long, default_value_t = 2.0)]
+    pub cache_sync_secs: f64,
 }
 
 impl LoadParams {
     /// The same parameters as command-line arguments for a worker.
     pub fn to_cli(&self) -> Vec<String> {
-        vec![
+        let mut v = vec![
             "--processes".into(),
             self.processes.to_string(),
             "--users".into(),
@@ -88,7 +118,26 @@ impl LoadParams {
             self.mix.clone(),
             "--max-inflight".into(),
             self.max_inflight.to_string(),
-        ]
+        ];
+        if self.presence {
+            v.push("--presence".into());
+        }
+        v.extend([
+            "--move-every-secs".into(),
+            self.move_every_secs.to_string(),
+            "--discover-every-secs".into(),
+            self.discover_every_secs.to_string(),
+            "--offline-secs".into(),
+            self.offline_secs.to_string(),
+            "--offline-every-secs".into(),
+            self.offline_every_secs.to_string(),
+            "--cache-sync-secs".into(),
+            self.cache_sync_secs.to_string(),
+        ]);
+        if let Some(f) = self.offline_first_secs {
+            v.extend(["--offline-first-secs".into(), f.to_string()]);
+        }
+        v
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -100,6 +149,23 @@ impl LoadParams {
         }
         if self.max_inflight == 0 {
             return Err("--max-inflight must be positive".into());
+        }
+        for (name, x) in [
+            ("--move-every-secs", self.move_every_secs),
+            ("--discover-every-secs", self.discover_every_secs),
+            ("--offline-secs", self.offline_secs),
+            ("--offline-every-secs", self.offline_every_secs),
+            (
+                "--offline-first-secs",
+                self.offline_first_secs.unwrap_or(0.0),
+            ),
+        ] {
+            if !(x.is_finite() && x >= 0.0) {
+                return Err(format!("{name} must be 0 or positive"));
+            }
+        }
+        if !(self.cache_sync_secs.is_finite() && self.cache_sync_secs > 0.0) {
+            return Err("--cache-sync-secs must be positive".into());
         }
         crate::workload::Mix::parse(&self.mix).map(|_| ())
     }
@@ -125,7 +191,38 @@ mod tests {
         assert_eq!(b.p.users, 7);
         assert_eq!(b.p.mix, a.p.mix);
         assert_eq!(b.p.max_inflight, a.p.max_inflight);
+        assert!(!b.p.presence);
         a.p.validate().unwrap();
+        let c = Wrap::parse_from([
+            "x",
+            "--presence",
+            "--move-every-secs",
+            "30",
+            "--discover-every-secs",
+            "2.5",
+        ]);
+        let d = Wrap::parse_from(std::iter::once("x".to_owned()).chain(c.p.to_cli()));
+        assert!(d.p.presence);
+        assert_eq!((d.p.move_every_secs, d.p.discover_every_secs), (30.0, 2.5));
+        let e = Wrap::parse_from([
+            "x",
+            "--offline-secs",
+            "15",
+            "--offline-every-secs",
+            "40",
+            "--offline-first-secs",
+            "5",
+        ]);
+        let f = Wrap::parse_from(std::iter::once("x".to_owned()).chain(e.p.to_cli()));
+        assert_eq!(
+            (
+                f.p.offline_secs,
+                f.p.offline_every_secs,
+                f.p.offline_first_secs
+            ),
+            (15.0, 40.0, Some(5.0))
+        );
+        assert_eq!(d.p.offline_first_secs, None);
     }
 
     #[test]

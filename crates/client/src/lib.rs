@@ -5,6 +5,8 @@
 //!   multicast to all three nodes, idempotent retries with exponential
 //!   backoff and jitter, adaptive timeout, `ackedUpTo`.
 //! - [`net`]: the TCP connections and RTT probes behind it.
+//! - [`presence`]: registration, refresh, zone moves and discovery for one
+//!   user (Phase 2, workstream C).
 //! - [`eventlog`]: the JSON-lines writer every process uses for the event log.
 //! - [`hist`]: latency histogram that can be summarized and merged.
 //! - [`rng`]: seeded random numbers for repeatable workloads.
@@ -15,6 +17,8 @@ pub mod eventlog;
 pub mod hist;
 pub mod middleware;
 pub mod net;
+pub mod offline;
+pub mod presence;
 pub mod rng;
 pub mod testkit;
 
@@ -24,3 +28,4 @@ pub use middleware::{
     fresh_incarnation, now_ms, op_name,
 };
 pub use net::{ClientNet, NetConfig, NetStats};
+pub use presence::{Presence, PresenceError};

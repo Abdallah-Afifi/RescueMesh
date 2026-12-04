@@ -18,9 +18,11 @@ pub mod event;
 pub mod hash;
 pub mod ids;
 pub mod msg;
+pub mod presence;
 
 pub use api::*;
 pub use domain::*;
 pub use entry::*;
 pub use ids::*;
 pub use msg::*;
+pub use presence::*;

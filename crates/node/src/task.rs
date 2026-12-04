@@ -262,6 +262,13 @@ impl NodeTask {
     pub fn core(&self) -> &Core {
         &self.core
     }
+    /// Answers a read from this node's applied state, whatever its status.
+    /// For the operator (`rm-ctl directory`); clients go through
+    /// [`NodeTask::on_client`], which leaves reads to the peers while this
+    /// node is not ACTIVE (DL-077).
+    pub fn query(&self, req: &proto::Request) -> proto::OpResult {
+        self.state.query(req)
+    }
     pub fn selector(&self) -> &Selector {
         &self.selector
     }

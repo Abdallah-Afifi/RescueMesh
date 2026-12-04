@@ -121,6 +121,18 @@ pub enum Input {
 
 pub enum OpCmd {
     Status(Sender<String>),
+    /// The directory's digest at this node's applied position, for checking
+    /// that the three copies agree (`rm-ctl directory`, DL-083).
+    Directory(Sender<String>),
+    /// Who matches a discovery filter in this node's directory, for the
+    /// demo's peer-discovery step (`rm-ctl find`, DL-083).
+    Find {
+        filter: proto::PresenceFilter,
+        /// The moment to judge expiry at (client time); this machine's
+        /// wall clock if absent.
+        at_ms: Option<u64>,
+        reply: Sender<String>,
+    },
     Silence {
         target: SilenceTarget,
         duration_ms: u64,
@@ -623,7 +635,8 @@ impl Net {
         lock(&self.clients.conns).remove(&id);
     }
 
-    /// Operator commands, one per line (`rm-ctl`): `status`,
+    /// Operator commands, one per line (`rm-ctl`): `status`, `directory`,
+    /// `find <filter>`,
     /// `silence <1|2|3|coordinator|rank1> <duration_ms>`, or
     /// `load <threads> <duty_permille> <duration_ms>` (the load knob of this
     /// node; 0 threads stops it, 0 ms means until stopped). Answered even
@@ -647,6 +660,28 @@ impl Net {
         let words: Vec<&str> = line.split_whitespace().collect();
         let cmd = match words.as_slice() {
             ["status"] => OpCmd::Status(tx),
+            ["directory"] => OpCmd::Directory(tx),
+            ["find", rest @ ..] => {
+                // An optional `at <ms>` at the end.
+                let (rest, at_ms) = match rest {
+                    [head @ .., "at", ms] => match ms.parse::<u64>() {
+                        Ok(ms) => (head, Some(ms)),
+                        Err(_) => return format!("error: bad time {ms:?}"),
+                    },
+                    _ => (rest, None),
+                };
+                match parse_filter(rest) {
+                    Some(filter) => OpCmd::Find {
+                        filter,
+                        at_ms,
+                        reply: tx,
+                    },
+                    None => {
+                        return "error: find online | zone <z> | cap <kind> | zone <z> cap <kind> [at <ms>]"
+                            .into();
+                    }
+                }
+            }
             ["silence", target, ms] => {
                 let Some(target) = parse_target(target) else {
                     return format!("error: unknown target {target:?}");
@@ -689,6 +724,37 @@ impl Net {
 fn answer_within(rx: &Receiver<String>, t: Duration) -> String {
     rx.recv_timeout(t)
         .unwrap_or_else(|_| "error: the node did not answer".into())
+}
+
+/// A resource kind by its name in any case: `medic`, `technician`,
+/// `security_officer`, `vehicle`, `generator`, `first_aid_kit`, `volunteer`.
+pub fn parse_kind(s: &str) -> Option<proto::ResourceKind> {
+    use proto::ResourceKind::*;
+    Some(
+        match s.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
+            "medic" => Medic,
+            "technician" => Technician,
+            "securityofficer" | "security" => SecurityOfficer,
+            "vehicle" => Vehicle,
+            "generator" => Generator,
+            "firstaidkit" | "firstaid" => FirstAidKit,
+            "volunteer" => Volunteer,
+            _ => return None,
+        },
+    )
+}
+
+/// `online`, `zone <z>`, `cap <kind>` or `zone <z> cap <kind>`.
+pub fn parse_filter(words: &[&str]) -> Option<proto::PresenceFilter> {
+    use proto::{PresenceFilter as F, ZoneId};
+    let zone = |z: &str| z.parse::<u16>().ok().map(ZoneId);
+    match words {
+        ["online"] => Some(F::Online),
+        ["zone", z] => Some(F::InZone(zone(z)?)),
+        ["cap", k] => Some(F::WithCapability(parse_kind(k)?)),
+        ["zone", z, "cap", k] => Some(F::InZoneWithCapability(zone(z)?, parse_kind(k)?)),
+        _ => None,
+    }
 }
 
 /// `1`, `2`, `3`, `coordinator` or `rank1`.

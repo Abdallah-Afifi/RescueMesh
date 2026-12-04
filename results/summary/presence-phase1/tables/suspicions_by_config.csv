@@ -1,0 +1,6 @@
+sweep,label,node_hours,suspects,false_suspects,view_removals,wrongful_removals,false_suspects_per_node_hour,wrongful_removals_per_node_hour
+presence,off,0.22921009649416668,0,0,0,0,0.0,0.0
+presence,u1500,0.23806271624500003,0,0,0,0,0.0,0.0
+presence,u3000-fail,0.2380501702725,10,0,5,0,0.0,0.0
+presence,u3000,0.23807542527250003,0,0,0,0,0.0,0.0
+presence,u6000,0.2381167475075,0,0,0,0,0.0,0.0

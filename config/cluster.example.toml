@@ -50,3 +50,13 @@ interval_min_ms = 45000
 interval_max_ms = 75000
 duration_min_ms = 1000
 duration_max_ms = 20000
+
+# Discovery and presence (Phase 2, crates/directory). A user is online until
+# lease_ms after its last committed register, refresh or move; clients
+# refresh every refresh_ms, at most half the lease, so one lost refresh never
+# takes a user offline.
+[presence]
+lease_ms = 30000
+refresh_ms = 10000
+max_answer = 500         # most users one discovery query returns
+cache_ms = 1000          # how long a client reuses a discovery answer

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/proto", "crates/node", "crates/client", "crates/loadgen", "crates/ctl", "crates/replication", "crates/selection", "crates/incident"]
+members = ["crates/proto", "crates/node", "crates/client", "crates/loadgen", "crates/ctl", "crates/replication", "crates/selection", "crates/incident", "crates/directory"]
 
 [workspace.package]
 edition = "2024"
@@ -14,6 +14,7 @@ loadgen = { path = "crates/loadgen" }
 replication = { path = "crates/replication" }
 selection = { path = "crates/selection" }
 incident = { path = "crates/incident" }
+directory = { path = "crates/directory" }
 serde = { version = "1.0.229", features = ["derive"] }
 postcard = { version = "1.1.3", features = ["use-std"] }
 serde_json = "1.0.154"

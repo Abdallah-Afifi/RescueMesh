@@ -24,9 +24,9 @@ The survey let any node commit a result after one peer acknowledged it, and at t
 
 Each node holds:
 
-- **Log**: entries `(seq, epoch, kind, payload)`. `seq` is gapless and increasing. Kinds: `RESULT`, `VIEW`, `INJECT`, `NOOP` (Phase 2 adds lease entries).
+- **Log**: entries `(seq, epoch, kind, payload)`. `seq` is gapless and increasing. Kinds: `RESULT`, `VIEW`, `INJECT`, `NOOP`. Phase 2 presence operations are `RESULT` entries whose writes are `Write::Presence` (Section 14).
 - **commitIndex**: highest `seq` known to be held by a majority. Entries are applied in `seq` order up to `commitIndex` only.
-- **Applied state**: incidents, resources, assignments, the request table, the current view and the injection counter. Each resource and incident carries `version` = `seq` of the last entry that wrote it (incidents too since DL-057).
+- **Applied state**: incidents, resources, assignments, the request table, the current view and the injection counter. Each resource and incident carries `version` = `seq` of the last entry that wrote it (incidents too since DL-057). Phase 2 adds the presence directory, kept beside the incident state and outside the planning snapshot, and a per-zone change index for catch-up reads (Section 14).
 - **epoch**, and the candidate it voted for in that epoch.
 - **View**: `(viewNo, activeSet)`, changed only by a committed `VIEW` entry.
 
@@ -177,6 +177,9 @@ In both cases the node is sufficiently current because it has applied every entr
 
 ## 11. Phase 2 hooks
 
+As planned before Phase 2. What was built is in Section 14; leases and the peer side are their owners' (D, B, E).
+
+
 - Lease and reservation grants are log entries with the same resource-version check as step 7. A client sends a claim to any cloud node, which forwards it as a `PROPOSE`.
 - Offline peers mark their claims as speculative and reconcile on reconnection. A claim that fails the version check moves the item to a visible reconciliation state.
 - Version vectors are used on the peer side for offline changes, where no sequencer is reachable.
@@ -211,3 +214,25 @@ Still open, waiting on the instructor:
 - Whether a victim chosen by the elected coordinator satisfies "elect one machine to ignore communication" (DL-011).
 - Whether a simulated user may be a task inside a process (DL-018).
 - Which six machines the demo uses.
+
+## 14. Phase 2 additions (implemented)
+
+Wire format `PROTOCOL_VERSION` 4: the presence and catch-up types change the encoding, so a Phase 1 binary refuses Phase 2 frames instead of misreading them.
+
+**Presence operations** (`Op::Presence`: register, refresh, move, deregister; DL-078 to DL-081, DL-085).
+- They take the write path of Section 5.3 unchanged: multicast `REQ`, MWBE claim, `PROPOSE` with an empty read set, `APPEND`, commit, reply `Committed`. The client's timeouts, retries with backoff and jitter, and `reqID` duplicate suppression (I1) are those of Phase 1 (DL-041).
+- The entry carries the operation, not a computed record. Every node applies it with the directory's rules, in log order, at a time derived from the request's timestamp and the log (the median of the recent writers), so no node's clock decides anything.
+- Cadence: a client refreshes every `presence.refresh_ms` (10 s) on a `presence.lease_ms` lease (30 s). It registers again once a whole lease has passed with no committed refresh. A user's operations are sent one at a time.
+- Expired records are pruned at log positions that are multiples of 1,024, like incidents.
+
+**Discovery queries** (`Query::Presence`): answered by one ACTIVE node from applied state at the query's timestamp, like every read (DL-019, DL-077). At most `presence.max_answer` records; the answer says how many matched and which log position it reflects.
+
+**Catch-up read** (`Query::ChangesSince { zones, after, limit }`, DL-082): every incident and resource in `zones`, and every assignment to an incident in them, written after `after`, up to and including `upto`. If `complete` is false, the client asks again at once from `upto`. At most 64 zones and 1,000 items per answer.
+
+**Operator commands** (`RMO1` channel, DL-083):
+- `directory`: the node's status, applied position, directory hash and the hashes recorded at every multiple of 1,024 log positions (the last 16).
+- `find online | zone Z | cap K | zone Z cap K`: who matches, from this node's directory.
+- Both are answered whatever the node's status.
+
+**Cost.** Each presence write is one log entry: 300 entries/s for 3,000 users at the default refresh. The log is held in memory and never truncated (DL-022), so it grows by over a million entries an hour at that rate. This bounds how long one run can last; DL-086 gives the measured memory.
+

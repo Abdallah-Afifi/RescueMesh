@@ -45,6 +45,7 @@ fn config(test_no: u16) -> Config {
         planner: Default::default(),
         inject: Default::default(),
         client: Default::default(),
+        presence: Default::default(),
     }
 }
 
@@ -89,10 +90,16 @@ fn wait_until(what: &str, max: Duration, mut cond: impl FnMut() -> bool) -> Dura
 fn settled(nodes: &[Node], members: &str) -> bool {
     let s: Vec<String> = nodes.iter().map(Node::status).collect();
     let coord = field(&s[0], "coordinator");
+    let applied_view = field(&s[0], "view");
+
+    // A nonzero view on every node is not enough: an operator injection is
+    // accepted only after every member has applied the coordinator's current
+    // view. Compare the actual view numbers before declaring the cluster settled.
     coord != "null"
+        && applied_view != "0"
         && s.iter().all(|x| {
             field(x, "coordinator") == coord
-                && field(x, "view") != "0" // the coordinator's first view entry is applied
+                && field(x, "view") == applied_view
                 && field(x, "status") == "Active"
                 && field(x, "active") == members
         })
@@ -199,6 +206,22 @@ fn operator(cfg: &Config, node: NodeId, line: &str) -> String {
     let mut out = String::new();
     BufReader::new(s).read_line(&mut out).unwrap();
     out.trim().to_owned()
+}
+
+/// Sends a silence, retrying for up to 8 s while the coordinator refuses it
+/// because a peer became responsive too recently (`inject_margin_ms`, 5 s
+/// by default: DL-074). A settled view can come before that margin has
+/// passed, more often on a loaded machine; a fixed sleep would tie the test
+/// to the default margin.
+fn silence_when_allowed(cfg: &Config, node: NodeId, line: &str) -> String {
+    let t = Instant::now();
+    loop {
+        let answer = operator(cfg, node, line);
+        if !answer.contains("injection refused") || t.elapsed() > Duration::from_secs(8) {
+            return answer;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
 }
 
 #[test]
@@ -409,7 +432,7 @@ fn a_node_waking_from_a_silence_does_not_suspect_its_peers() {
     });
     let coord: u8 = field(&nodes[0].status(), "coordinator").parse().unwrap();
     let victim = NodeId::ALL.into_iter().find(|n| n.0 != coord).unwrap();
-    let answer = operator(&cfg, NodeId(coord), &format!("silence {} 1500", victim.0));
+    let answer = silence_when_allowed(&cfg, NodeId(coord), &format!("silence {} 1500", victim.0));
     assert!(answer.starts_with("ok"), "{answer}");
     wait_until("victim silenced", Duration::from_secs(2), || {
         field(&nodes[victim.index()].status(), "silenced") == "true"
@@ -482,7 +505,13 @@ fn the_load_knob_raises_one_nodes_cpu_and_stops_on_time() {
     assert_eq!(field(&nodes[0].status(), "threads"), "0");
     // A coordinator that declines an injection says so to the operator.
     let coord: u8 = field(&nodes[0].status(), "coordinator").parse().unwrap();
-    let answer = operator(&cfg, NodeId(coord), "silence 1 20000");
+    // Do not silence the coordinator itself: it must remain alive to receive
+    // and reject the second operator request while the first injection is
+    // still active. The elected coordinator is not guaranteed to be node 3.
+    let victim = (1..=3)
+        .find(|&id| id != coord)
+        .expect("a non-coordinator node");
+    let answer = silence_when_allowed(&cfg, NodeId(coord), &format!("silence {victim} 20000"));
     assert!(answer.starts_with("ok"), "{answer}");
     let answer = operator(&cfg, NodeId(coord), "silence 2 1000");
     assert!(

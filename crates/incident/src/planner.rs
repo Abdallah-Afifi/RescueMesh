@@ -1007,6 +1007,8 @@ impl Planner for IncidentPlanner {
                 }
             }
             Op::Query(_) => refused("queries are answered from applied state"),
+            // Routed to the directory's planner (`directory::WithPresence`).
+            Op::Presence(_) => refused("presence is planned by the directory"),
         }
     }
 }

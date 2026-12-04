@@ -30,6 +30,8 @@ pub struct Config {
     pub inject: InjectCfg,
     #[serde(default)]
     pub client: ClientCfg,
+    #[serde(default)]
+    pub presence: PresenceCfg,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +241,41 @@ impl Default for ClientCfg {
     }
 }
 
+/// Discovery and presence (Phase 2, `crates/directory`). Durations in
+/// milliseconds of client time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PresenceCfg {
+    /// Lease a client asks for on each register, refresh or move.
+    pub lease_ms: u64,
+    /// How often a client refreshes. At most half the lease, so one lost or
+    /// delayed refresh never takes the user offline.
+    pub refresh_ms: u64,
+    /// The shortest and longest lease the directory accepts.
+    pub min_lease_ms: u64,
+    pub max_lease_ms: u64,
+    /// The most records one query returns, whatever its `limit`.
+    pub max_answer: u32,
+    /// The most capabilities one user may advertise.
+    pub max_capabilities: u32,
+    /// How long a client reuses a discovery answer before asking again.
+    pub cache_ms: u64,
+}
+
+impl Default for PresenceCfg {
+    fn default() -> Self {
+        PresenceCfg {
+            lease_ms: 30_000,
+            refresh_ms: 10_000,
+            min_lease_ms: 1_000,
+            max_lease_ms: 300_000,
+            max_answer: 500,
+            max_capabilities: 8,
+            cache_ms: 1_000,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum ConfigError {
     Read(PathBuf, std::io::Error),
@@ -400,6 +437,20 @@ impl Config {
         }
         if !(c.backoff_factor.is_finite() && c.backoff_factor >= 1.0) {
             e.push("client.backoff_factor must be at least 1".into());
+        }
+
+        let p = &self.presence;
+        if p.min_lease_ms == 0 || p.min_lease_ms > p.max_lease_ms {
+            e.push("presence.min_lease_ms must be positive and at most max_lease_ms".into());
+        }
+        if !(p.min_lease_ms..=p.max_lease_ms).contains(&p.lease_ms) {
+            e.push("presence.lease_ms must lie between min_lease_ms and max_lease_ms".into());
+        }
+        if p.refresh_ms == 0 || p.refresh_ms.saturating_mul(2) > p.lease_ms {
+            e.push("presence.refresh_ms must be positive and at most half of lease_ms".into());
+        }
+        if p.max_answer == 0 || p.max_capabilities == 0 {
+            e.push("presence.max_answer and max_capabilities must be positive".into());
         }
 
         if e.is_empty() {

@@ -328,10 +328,7 @@ def run_slot(slot: dict, role: str, stop: threading.Event):
         else:
             m = role[-1]
             lg = plan["lg"]
-            flags = []
-            for k in rs.LOADGEN_FLAGS:
-                if k in lg:
-                    flags += [f"--{k.replace('_', '-')}", str(lg[k])]
+            flags = rs.loadgen_flags(lg)
             argv = [binary("rm-loadgen"), "run", "--config", cfg_path, "--machine", m,
                     "--start-at-ms", str(int(slot["load_at"] * 1000)), "--seed", str(slot["seed"]),
                     "--duration-secs", str(plan["duration"]), "--warmup-secs", str(plan["warmup"]),
@@ -519,6 +516,15 @@ def cmd_demo(args) -> int:
         argv = [binary("rm-loadgen"), "run", "--config", cfg_path, "--machine", args.role[-1], "--mode", "open",
                 "--rate", str(args.rate), "--processes", "2", "--users", "50", "--warmup-secs", "0",
                 "--duration-secs", "0", "--drain-secs", "3"]
+        if args.presence:
+            # Phase 2 demo step 6: 1,000 users per client machine in the directory.
+            argv[argv.index("--users") + 1] = "500"
+            argv[argv.index("--warmup-secs") + 1] = "10"
+            argv += ["--presence", *rs.DEMO_PRESENCE_FLAGS]
+        if args.offline:
+            # Demo step 8: each worker process goes offline once, 20 s in.
+            argv += ["--offline-secs", f"{args.offline:g}", "--offline-first-secs", "20",
+                     "--offline-every-secs", "0"]
     print(f"{args.role}: {' '.join(argv[1:])}   (Ctrl-C to stop)")
 
     def interrupt(*_):
@@ -568,6 +574,10 @@ def main(argv=None) -> int:
     common(p, sweeps=False)
     p.add_argument("--rate", type=float, default=50, help="client roles: requests/s from this machine")
     p.add_argument("--auto-inject", action="store_true", help="cloud roles: automatic fault injection on")
+    p.add_argument("--offline", type=float, default=0,
+                   help="client roles: each process goes offline once, 20 s in, for this many seconds (demo step 8)")
+    p.add_argument("--presence", action="store_true",
+                   help="client roles: 1,000 users register in the directory (demo step 6, peer discovery)")
     p.add_argument("--force", action="store_true")
     args = ap.parse_args(argv)
     os.chdir(REPO)

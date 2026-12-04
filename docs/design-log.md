@@ -858,3 +858,243 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - **Reads while catching up.** A node that was not ACTIVE still answered reads from its applied state, which may be behind. It now leaves them to its peers, which got the same request, as it already did for writes.
   - **Counts that included the runner's own starts and stops.** The analysis counted suspicions, view removals, step-downs and elections over the whole node log. That includes the start-up, when the runner starts the nodes one by one (the first one suspects the others), and the teardown, when it stops them one by one after the load (a coordinator stopped first is suspected, removed and replaced). Every run showed about four false suspicions and one wrongful removal, and an "election after startup" whenever node 1 was the coordinator. These are now counted only while the clients run (`service_span`: first client send to last client event), and an election that starts after it is marked `teardown`. Recount: the failure sweep has no false suspicions or wrongful removals, and its 24 later elections are exactly the runs whose silenced node was the coordinator. The latency sweep has none in 119 of 120 runs.
   - **The one exception is real.** The highest-ID baseline at 1,500 requests/s (seed 5) is far past its capacity: 514,000 Busy replies, and backlogs full 84–90% of the time. Each node's core loop stalled for up to 2–3 s, so heartbeats were late, the peers suspected each other (7 times) and elected once. A timeout-based detector cannot tell a stalled node from a failed one. The other policies' runs at the same load had no false suspicions.
+
+## DL-078. Presence writes take the Phase 1 write path and carry the operation; the directory stays out of the snapshot
+
+- Date: 2026-12-01. Status: proposed (C); reviewed by A, amended by DL-085; for review by B. Phase 2 plan, decisions 1 and 4.
+- Decision:
+  - Register, refresh, move and deregister are ordinary writes (`Op::Presence`): claimed by MWBE, planned, proposed, committed and applied like any other request. Consistency on the three nodes, duplicate suppression by `reqID` (I1) and recovery after a rejoin come from Phase 1 unchanged.
+  - The executor's plan only checks the request (zone, lease bounds, number of capabilities, endpoint length) and wraps it in `Write::Presence`, with the sender's `ClientId`, incarnation, request `seq` and timestamp (`directory::plan_presence`). The read set is empty.
+  - The outcome is decided when each node applies the entry, by the rules in `crates/directory/src/table.rs`, in log order. The client is told `Committed`; what the write did shows in later queries and in the `presence_register` event.
+  - The directory is held next to the incident state (`directory::PresenceState`), not in the planning snapshot. `incident::State::apply` no longer copies the snapshot for an entry whose writes are all presence writes, so presence refreshes never force the copy DL-072 describes.
+  - Wiring: `directory::WithPresence` wraps the incident planner and `PresenceState` wraps `incident::State` in `rm-node` (`crates/node/src/main.rs`); every change goes to the event log through a sink.
+- Alternatives:
+  - The executor computes the new record and the coordinator checks its version (the incident path, DL-057). Rejected: two refreshes from one user in flight would make one of them stale and retry for nothing, and the planner would need the directory in the snapshot, which decision 4 rules out.
+  - Presence as soft state exchanged between nodes. Rejected in the plan: the three tables could differ, and the demo must show they agree.
+- Cost: one committed entry per user per refresh interval. With the defaults (30 s lease, refresh every 10 s) 3,000 users make 300 writes/s, the plan's estimate. The discovery sweep measures it; the fallbacks are a longer refresh interval or batching at the coordinator (plan, cut list item 1).
+- Evidence: `crates/directory/tests/cases.rs`: the planner checks and routing, presence applied beside incidents without copying the snapshot (`Arc::ptr_eq`), queries reaching the directory and incident queries still reaching the incident state.
+
+## DL-079. Presence time: applied at the client's timestamp, capped; queries at their own time
+
+- Date: 2026-12-01. Status: proposed (C); reviewed by A, amended by DL-085; for review by B. Phase 2 plan, decision 2 (changed).
+- Decision:
+  - A write is applied at its client timestamp, capped at 5 s past the later of the user's own current expiry and the newest time any other recent writer was applied at (`Directory::time_of`). The record expires at that time plus the lease. Writes are recorded at the capped time, so an inflated timestamp never raises anyone else's cap.
+  - A user is offline from `expires_at_ms` on. Queries filter at the query's own timestamp, like incident queries, so the same query gives the same answer on every node that applied the same entries.
+  - Records are pruned at fixed log positions (every 1,024 entries) once they expired 60 s before the pruning clock: the second-highest applied time of the last 31 distinct writers. A write stamped before the last prune's cut is ignored, so it cannot bring back a user whose history was pruned.
+- Why not the plan's version (the request time clamped to a committed clock, as in DL-072): with a median over recent writes the clock lags by half the window. When few users write (the demo), one user refreshing every 3 s fills a 31-entry window with 90 s of history, and a refresh clamped to that clock gets a shorter lease than it asked for. A median over one value per user does not lag, but a user who stopped refreshing keeps its old value in the window, and with two users it held the other's leases at the departed user's time. Both were found by the tests below before any measurement.
+- Limits: a client whose clock runs ahead can stamp each write up to 5 s past its own current expiry, so it can stay online somewhat longer than its lease after it stops refreshing. It gains nothing over refreshing honestly, and no other user's record or answer is affected. When it is the only writer, nothing caps it.
+- Evidence: tests for a refresh committed late but sent inside the lease (applied at its send time), a refresh sent after expiry (a new registration), a client a day ahead (capped), a user who stops refreshing not shortening another's lease, offline at exactly `expires_at_ms`, pruning only at multiples of 1,024, and writes before the prune cut ignored.
+- Amended 2026-12-03 by DL-085: the clock is the lower median of a sample of the users still writing (each user's latest claimed time, counted at most once per refresh interval), not the second-highest of the last 31; two fast clocks could prune every honest record. The limits above are restated there.
+
+## DL-080. One record per user; a user's operations are ordered by its request sequence
+
+- Date: 2026-12-01. Status: proposed (C); reviewed by A, amended by DL-085; for review by B. Phase 2 plan, decision 3 (refined).
+- Decision:
+  - The directory key is the user's `ClientId`; a request can only change its sender's record.
+  - Each user has a mark: the incarnation, request `seq` and timestamp of the last applied write. It is kept after a deregistration, until pruned.
+  - Same run (same incarnation): a write with a `seq` at or below the mark is ignored. A late retry of an older refresh therefore cannot undo a newer move or bring back a user who left.
+  - Another run, while the record is live: a registration replaces the record if it was sent at or after the mark's timestamp; any other write from that run, and an older registration, is ignored.
+  - Register, refresh and move all carry the full presence info (role, zone, endpoint, capabilities), so a late refresh or a move that arrives after the lease ran out can register the user again with no extra round trip.
+  - A repeated `reqID` never reaches the directory twice (I1 at the coordinator).
+- Change from the plan: the plan said "a registration from a newer incarnation replaces the old record; one from an older incarnation is refused". Incarnations are drawn at random when a client process starts (`proto/src/ids.rs`), so they have no order. "Newer" is judged by the client's own timestamp instead, which both runs of the same client share.
+- Evidence: tests for a late retry after a move, a newer run replacing the record and the old run's refresh, registration and deregistration being ignored, a repeated registration only extending the lease, and a late refresh after a deregistration.
+- Amended 2026-12-03 by DL-085: a request from another run sent before the last applied one is ignored even when the record has lapsed.
+
+## DL-081. Discovery queries, indexes and the client side
+
+- Date: 2026-12-01. Status: proposed (C); reviewed by A, amended by DL-085; for review by B and E.
+- Decision:
+  - Queries (`Query::Presence`): online, in a zone, with a capability, in a zone with a capability, one user, and a digest. They are answered from applied state by any node, in `ClientId` order, at most `presence.max_answer` (500) records. Each answer also gives how many matched and the `seq` it reflects.
+  - Indexes, kept in step with the records in the same apply step: zone → users, capability → users, (expiry, user). A zone-and-capability query walks the smaller of the two sets. Counting who is online reads the expiry index.
+  - `PresenceQuery::Digest` returns the record count, the online count and an FNV-1a hash of every record, every mark and the pruning clock, for `rm-ctl directory` (A) and the demo's consistency check.
+  - Capabilities are `ResourceKind`s (spec p. 4: "advertised capabilities/resources"). Roles are Member, Responder, Volunteer and Operator, for filtering only.
+  - Client side (`directory::Agent`, driven by `client::Presence`): register at startup, refresh every `refresh_ms` (10 s) on a 30 s lease, so one refresh can be lost without the user going offline (two in a row take it offline from its expiry until the next attempt; corrected 2026-12-04), register again once a whole lease has passed with no committed refresh, move, leave. Discovery answers are cached for `cache_ms` (1 s), dropping users whose lease ran out since; a move clears the cache.
+  - Events: `presence_register` (every applied write, with its outcome), `presence_move`, `presence_expire` (prunes) on nodes; `discovery_query` (latency, results, cached or not) on clients.
+- Evidence: tests for each query kind, the answer cap with the full match count, the indexes checked against the records during long random runs, identical digests on three replicas after 6,000 random writes, a node silenced for 2,000 writes converging after it catches up and matching a node rebuilt from the whole log, 5,000 users queried by zone and capability with the same answer on two nodes, and the agent and cache behaviour (`tests/agent.rs`).
+- Amended 2026-12-03 by DL-085: `presence_move` only when a live record changes zone; the discovery cache respects the query's limit; a user's presence operations are sent one at a time; the refresher holds a weak reference. DL-083 adds digest checkpoints to the `Digest` answer.
+
+## DL-082. Catch-up read: what changed in some zones since a log position
+
+- Date: 2026-12-03. Status: agreed (A). Phase 2 plan, workstream A ("the catch-up read for reconnecting clients"); for E's reconnection (decision 9, step 2). Changes `proto` (`Query::ChangesSince`, `OpResult::Changes`, `PROTOCOL_VERSION` 4), `incident::State`.
+- Decision:
+  - `Query::ChangesSince { zones, after, limit }` returns every incident and resource in `zones`, and every assignment to an incident in them, last written after log position `after`, each once, as last written and seen at the request's time (like the other queries). The answer carries `upto` and `complete`: the client asks again with `after = upto`, at once if `complete` is false.
+  - `incident::State` keeps a change index: per zone, log position → items last written there, and per item its current position. A rewrite moves the item; a prune removes it. The index therefore holds one row per live item, not one per write, and a query reads only the asked zones from `after` on.
+  - An answer stops after the log position that brings it to `limit` items (capped at 1,000), never inside one, so `upto` is exact. A complete answer is current to the node's applied position, and never behind `after`: a client that saw a later position from another node is not sent backwards.
+  - It is a read: answered by an ACTIVE node from applied state, left to the peers while catching up (DL-077), and may trail the coordinator by one replication round like every read (DL-019).
+- Not returned: an item written after `after` and pruned since. It expired at least `PRUNE_SLACK_MS` before the prune, so a client holding an older copy already sees it as expired by its own TTL or lease. An assignment written after its incident was pruned has no zone and cannot be asked for.
+- Alternatives: a per-client log of missed updates in the cloud (state per client, and the cloud would hold what the peer layer is for); replaying log entries (exposes the log format to clients, and pruned entries break it); returning whole zones (simple, but a client back after 20 s would fetch everything every time).
+- Evidence: `crates/incident/tests/changes.rs`, including a model check through 3,000 random writes and prunes from every 97th starting position (it fails if a prune forgets to drop an item from the index), paging at limits 1, 2, 3, 4, 7 and 59 never splitting an entry, and `a_reconnecting_client_catches_up_with_changes_since` over real sockets.
+
+## DL-083. Directory digests at fixed log positions; `rm-ctl directory` and `rm-ctl find`
+
+- Date: 2026-12-03. Status: agreed (A). Phase 2 plan, workstream A (`rm-ctl directory`); demo scenario "peer discovery". Changes `proto::PresenceAnswer::Digest` (adds `checkpoints`), `directory::PresenceState`, the node's operator channel, `rm-ctl`.
+- Problem: under presence churn (300 writes/s for 3,000 users) the three nodes are almost never at the same applied position at the moment `rm-ctl` asks them, so comparing their current digests says nothing.
+- Decision:
+  - Every node records the directory's hash (DL-081) at each entry whose `seq` is a multiple of 1,024, after that entry's prune, and keeps the last 16. Positions and hashes depend only on the log, so they are comparable across nodes.
+  - The operator command `directory` returns the node's status, applied position, record and online counts, current hash and checkpoints. `rm-ctl directory` polls the three nodes up to five times for one shared position, then falls back to the latest checkpoint all of them recorded, and prints `agree`, `DIFFER` or `unknown` (exit 0 only on agree).
+  - The operator command `find online | zone Z | cap K | zone Z cap K` returns how many matched and the first 20 users; `rm-ctl find --zone --capability` asks every node and says whether they agree. It is for the demo; clients discover through `client::Presence`.
+  - Both are answered from applied state whatever the node's status, so the demo can watch a rejoining node converge; `status` in the answer says whether it is ACTIVE. Being operator views, they judge expiry (`online`, who `find` lists) by the answering machine's wall clock; clients' queries use their own timestamps. The hash and the checkpoints do not depend on any clock.
+- Cost: one pass over the directory per 1,024 entries on the core thread.
+- Evidence: `crates/directory/tests/checkpoints.rs` (same positions and hashes on a lagging and a current node; only the last 16 kept; a checkpoint equals the live hash at its position), `rm-ctl` unit tests for the comparison, and `phase2_localhost.rs`, where a node silenced for 3 s during churn agrees with the others at a checkpoint taken after it rejoined.
+
+## DL-084. The presence workload in `rm-loadgen`
+
+- Date: 2026-12-03. Status: agreed (A, for E's review). Needed for workstream A's measurements and the demo; E owns the rest of the Phase 2 workload.
+- Decision:
+  - `--presence`: every simulated user also registers in the directory through `client::Presence`, refreshes on the config's interval, and leaves when the load ends. Off by default, so the Phase 1 sweeps are unchanged.
+  - `--move-every-secs` and `--discover-every-secs`: mean seconds between one user's zone moves and discovery queries (exponential; 0 = never). Queries ask for the user's zone, its zone with a capability, or a capability anywhere, as the peer layer will.
+  - What a user publishes is drawn from the seed and its `ClientId`: about 70% members, 15% responders with one or two capabilities, 10% volunteers and 5% operators, in a random zone.
+  - The user's presence and its Phase 1 operations share one `Client`, so one `reqID` sequence. Registrations are spread over the warm-up (at most one refresh interval).
+  - The published endpoint is `client<machine>.<process>:0`, naming the process whose peer listener will serve it (plan decision 5), until workstream B provides the listener.
+  - The runners pass boolean `[loadgen]` keys as bare flags (`presence = true` → `--presence`).
+- Evidence: unit tests for the seeded profile and the endpoint length; a local run of the presence sweep's u1500 configuration with one client machine (`results/dev/presence-smoke`): all 500 users registered and deregistered, and the three nodes applied the same 3,521 presence writes with the same outcomes.
+
+## DL-085. Review fixes to the directory before merging workstream C
+
+- Date: 2026-12-03. Status: agreed (A, review of C; Joudy to confirm). An independent review of the `phase2-directory` branch found nothing that makes the three directories diverge, and one blocking problem. Amends DL-079, DL-080 and DL-081.
+- **A fast clock could take honest users offline (DL-079).**
+  - Problem: the cap was 5 s past the later of the user's own expiry and the newest time of any other recent writer, and the pruning clock was the second-highest time of the last 31 writers. Two users whose clock runs ahead, any two on one client machine, moved the pruning clock with them. The reviewer's case: two users 10 min ahead among 40 honest ones. After a few minutes every honest record was pruned, and every honest refresh was `IgnoredPruned` while its client was told `Committed`. That is the failure DL-072 was written to prevent.
+  - Decision: the clock is the lower median of a clock sample, for the cap (excluding the writer itself) and for pruning alike. The sample holds, for each user still writing, the latest time it claimed. A minority cannot move a median.
+    - **Claims, not capped times.** Storing the capped time let the lag feed on itself: after a pause the stale median capped new writes into the past, and those capped times kept the median there.
+    - **Counted at most once per `presence.refresh_ms` of the user's own claimed time,** so a user that writes more often, for example on a 2 s lease, gains no weight. A wrong but steady clock advances at the real rate, so this bounds it in real time too.
+    - **Users leave the sample** when they deregister, are pruned, or go stale: some other user has made three counted writes since their own last one, about two missed rounds. An honest user refreshing on time never goes stale. The dead leave within about two rounds, however many they are.
+  - Versions that failed the regression tests written for this, in order:
+    - a median over the last 31 distinct writers: one fast machine whose users refresh together filled the window;
+    - a median over every record: a majority that crashed without deregistering held the clock back, so their records were never pruned;
+    - a median over the users that wrote within the last `max(31, records)` writes, at their capped times (the first version of this entry). A second independent review found two holes. After a pause longer than a lease, new users stayed invisible for about 0.4 times the pause, hours after a day. And a fast minority writing 5 times as often filled the window again.
+  - Unchanged: the user's own expiry still counts in its cap, so a user whose only peers went quiet is never capped (`a_user_who_stops_refreshing_does_not_shorten_anyone_elses_lease`).
+  - Limit, now stated in the module docs: a client `d` ahead can stay listed up to `d` past its last refresh, since each refresh may be applied up to a lease past the last one until it reaches its own clock. Bounding that by the other writers would cap the honest user above. A client more than a lease behind writes records that have already expired by everyone else's time. One more than 60 s behind the committed clock is ignored after the next prune, though it is still told `Committed`.
+- **A late request from an old run could bring a user back (DL-080).** A request from another run sent before the last applied one is now ignored whether or not the record is live. Before, run 7's delayed refresh re-registered the user, with the old run's endpoint, after run 42 had registered and left.
+- **`presence_move` after a lapse (DL-081).** A user registering again in another zone after its lease ran out was logged as moving. Only a live record moves now.
+- **Client side (DL-081):**
+  - The discovery cache served a query from an earlier, smaller one: asking for 1 user and then for 50 returned 1. It now answers only if it holds at least the limit asked for, or every user that matched.
+  - A refresh chosen before a move could be numbered after it and undo the move for up to a refresh interval. A user's presence operations are now sent one at a time.
+  - The refresher kept a strong reference and refreshed for ever if its `Presence` was dropped without leaving; it now holds a weak one.
+- **Smaller:** the doc comments of `presence_events` and `stop_on_signal` in `rm-node` were swapped.
+- **Not changed, noted:**
+  - `presence_register` is logged for ignored writes too; the analysis filters on `outcome`.
+  - The directory tests replay logs into bare directories. The end-to-end check through the node runtime is `crates/node/tests/phase2_localhost.rs` (DL-086).
+- **Other-run rule, second review.** Ignoring another run's request sent before the last one applies only after a deregistration, not after a mere lapse: a client whose clock ran an hour fast, was set back and restarted would otherwise be locked out for an hour.
+- **Catch-up read, second review (DL-082):** more than 64 distinct zones are refused rather than silently cut; an assignment written after its incident was pruned is dropped from the index rather than left at an old position; the limit's doc says an answer can exceed it by one entry.
+- **Operator answers, second review (DL-083):** built with `serde_json`, so a client's endpoint cannot break the one-line JSON; `rm-ctl find` sends one timestamp to all nodes, so expiry is judged at the same moment, and reports every node even if one answers badly.
+- **Analysis, second review:** `analysis/presence.py` removes each machine's clock offset before comparing times across machines, as `analyze.py` does, and counts ignored writes apart.
+- Evidence: `crates/directory/tests/clocks.rs`. Four of its tests fail on the branch as reviewed: two fast users, a third of the writers fast, the old run's late refresh, and the move after a lapse. `a_majority_that_vanishes_without_leaving_is_still_pruned` guards the window's liveness, and `a_cut_answer_does_not_answer_a_larger_query` the cache fix. From the second review, four more fail on the first version of this fix and pass now: everyone leaves, then a 10-minute pause; everyone crashes, then a 10-minute or 1-day pause (new users online within three rounds either way); 20 fast users refreshing every second among 40 honest ones; a client whose clock was set back. Also `more_zones_than_allowed_are_refused_not_cut`, and an endpoint with quotes, a backslash and a newline in `phase2_localhost.rs`. All 20 tests of `cases.rs` pass unchanged.
+
+## DL-086. Presence measured: refresh cost, convergence, agreement, failover; batching not needed
+
+- Date: 2026-12-04. Status: agreed (A). Phase 2 plan, decision 1 and workstream A's measurements.
+- Setup:
+  - Sweep `experiments/sweeps/presence.toml` in the emulated lab (DL-077: six containers with 3 CPUs each and the lab's 3.3 ms round trip), 5 seeds, at commit `7ed6978`. Later commits touch no path used without an offline manager.
+  - The Phase 1 incident mix at a fixed 400 ops/s, open loop, with 0, 1,500, 3,000 and 6,000 users registered on top. Each user refreshes every 10 s on a 30 s lease, moves about once a minute and asks a discovery question about every 30 s.
+  - A fifth configuration silences the coordinator for 10 s, 15 s into the measured window.
+  - Analysis: `analysis/presence.py` and `analysis/analyze.py`; summaries in `results/summary/presence/` and `results/summary/presence-phase1/`.
+- Results (means over 5 seeds, 95% intervals in the summary):
+
+| Users | Presence writes/s | Log entries/s | Incident p50 / p99 (ms) | Presence write p50 / p99 (ms) | Convergence p50 / p99 (ms) | Discovery p50 / p99 (ms) | Node RSS growth (MB/min) |
+|---|---|---|---|---|---|---|---|
+| 0 | 0 | – | 13.4 / 31.9 | – | – | – | 43 |
+| 1,500 | 162 | 543 | 12.6 / 29.4 | 11.2 / 23.1 | 3.3 / 10.1 | 3.1 / 4.0 | 46 |
+| 3,000 | 324 | 704 | 12.4 / 26.9 | 11.1 / 22.6 | 3.1 / 8.9 | 3.1 / 4.0 | 50 |
+| 6,000 | 648 | 1,027 | 12.3 / 25.3 | 11.0 / 22.6 | 2.8 / 6.9 | 3.1 / 4.0 | 58 |
+| 3,000, coordinator silenced | 324 | 704 | 12.3 / 45.8 | 11.0 / 26.1 | 3.7 / 9,626 | 3.2 / 4.1 | 101 |
+
+  Columns:
+  - Convergence: from the first to the last of the three nodes applying a committed presence entry. In the silence runs, its p99 is the silenced node applying, once awake, the entries it missed, which is about the silence's length.
+  - Discovery: queries answered by a node, not the client's cache.
+- **Decision 1 verdict: refresh batching is not needed at these loads.** Presence writes add up to 648 writes/s, and the log takes 1,027 entries/s in all. The incident latency did not rise: its p50 is flat, and its p99 fell from 31.9 to 25.3 ms. The fall is likely because busier nodes and replication spend less time waking up; this is not verified. At the defaults, batching would matter only beyond the emulated lab's saturation, about 1,000–1,500 requests/s of planning work (DL-077).
+- **Agreement.** Over 474,000 committed presence entries, every one was applied by all three nodes with the same outcome: none missing, no mismatch, none ignored. That includes the five runs where the coordinator was silenced and the woken node caught up.
+- **Service under failure.** 16,125 presence writes were committed while the coordinator was silent. Phase 1 behaviour is unchanged under presence load:
+
+| Measure | With presence load | Phase 1 `failure` sweep |
+|---|---|---|
+| Failover | 0.5 s | 0.5–0.67 s, at 200–1,000 ops/s |
+| Detection | 0.23 s | |
+| View removal | 0.33 s | |
+| Rejoin and catch-up | 0.33 s, 7,184 entries | |
+| False suspicions or wrongful removals | none in 25 runs | |
+
+- **Memory: a limit.** The log is held in memory and never truncated (DL-022), so node memory grows by about 43 MB a minute at 400 ops/s, and 58 MB a minute with 6,000 users. That bounds a single run of the cluster to tens of minutes at these rates: an hour at 6,000 users is about 3.5 GB per node. Sweeps restart the nodes for every run, and the demo runs for minutes. A long-lived deployment would need log compaction behind a snapshot, which is out of this project's scope.
+- **Not measured here** (owner C): expiry accuracy and how often an answer contains a user who already left.
+
+## DL-087. Offline operation completed: link states, outbox replay under original ids, catch-up, conflicts
+
+- Date: 2026-12-04. Status: agreed (A, completing E at the team's request). Phase 2 plan, decisions 9 to 11. Workstream E's first version (Sara, commit `0a8d1b4`) was merged with its outbox, version vectors and offline switch. An independent review found that it was an interface, not yet connected to the cloud, and that it had bugs:
+  - a queued write's sequence number was never completed, so `ackedUpTo` stalled for good (DL-048);
+  - there was no way to replay under the original request id;
+  - writes made while reconnecting were lost;
+  - the switch did not stop requests already in flight;
+  - version vectors were compared by request id, so a real concurrent update went unnoticed;
+  - the "reconciliation delay" measured the time spent offline.
+  The work was completed on the integration branch.
+- Decision (details in `docs/workstream-e-phase2.md` and `crates/client/src/offline.rs`):
+  - **Link states.** Each client process's link is Online, Offline or Reconnecting.
+    - Offline: new writes join the outbox under their own request id, and their sequence number stays outstanding. Reads are answered from the local cache if it can, otherwise refused, and take no sequence number. A request in flight stops being sent and its replies are ignored; a write among them joins the outbox under the same id.
+    - Reconnecting: new writes queue behind the outbox.
+    - Presence operations are not queued, so an offline user lapses from the directory.
+  - **Reconnect:**
+    1. catch up through `ChangesSince` from the cache's position;
+    2. log a `concurrent_update` for each queued update whose target the cloud changed after it was queued (the owner's change still goes in: decision 9);
+    3. replay the outbox in order, each request under its original id, which is idempotent through the request table (I1); log a `refused_on_replay` for each replay the cloud refuses, and drop and count entries whose TTL ran out;
+    4. go online, under the outbox lock, once the outbox is empty;
+    5. catch up again.
+    If the cloud cannot be reached, the link goes down again and the outbox keeps the rest.
+  - **The cache** holds the process's zones as last committed, each item with the log position of its last write. `Changes` now carries that position per item; it changes A's type (DL-082) before it was ever released. The cloud's position is the authority (decision 10). Version vectors are kept for peer copies (B).
+  - **The outbox** is also logged to a file, one JSON line per write, and emptied once drained.
+- Plan order changed: the plan's reconnection replayed first and caught up second. Catching up first is what lets a conflict be detected, because the client cannot learn the log position of its own replayed write. The second catch-up then brings in the replayed writes.
+- Cost measured in the smoke run (one client machine with 4 processes, 10 s offline episodes):
+  - median reconciliation delay 1.9, 3.4 and 6.1 s at 200, 400 and 800 ops/s;
+  - 583, 1,289 and 2,730 writes replayed per episode;
+  - 94–96% of offline reads answered from the cache.
+  The delay is mostly the outbox replayed one request at a time. That keeps each user's order and the queue rule simple. Replaying different users in parallel, each user in order, would shorten it; this is left as a known limit.
+- Load generator:
+  - Flags: `--offline-secs`, `--offline-every-secs`, `--offline-first-secs`, `--cache-sync-secs`.
+  - Each process takes its own link down; the cache is brought up to date every 2 s while online.
+  - The summary counts operations made offline apart, and they stay out of the latency histogram.
+- Also from the review of the merged branch:
+  - `runtime_localhost.rs`: the serial lock and the two fixed 5.5 s sleeps were removed (the file is back to about 6 s from 29 s), and the threefold CPU oversubscription in `no_false_suspicion_while_planning_saturates_every_core` is restored. A silence the coordinator refuses for its rejoin margin is retried for up to 8 s instead. Sara's view-equality check and non-coordinator victim are kept.
+  - The event kinds for B and D were removed; their owners add them.
+  - The design-matrix `offline.toml`, which the runner read as a plain Phase 1 run, was replaced by a real sweep.
+  - The root handoff file was folded into the docs.
+- Evidence:
+  - `crates/client/tests/offline.rs`: ids and `ackedUpTo` through queue and replay; a write in flight when the link goes down; writes made while reconnecting; obsolete entries.
+  - Unit tests in `offline.rs`.
+  - `an_offline_client_reads_its_cache_replays_its_writes_and_reports_the_conflict` against three real nodes, 6 of 6 runs.
+  - `analysis/test_phase2_offline.py`.
+  - The smoke run above: every episode reconciled.
+- Amended 2026-12-04 after an independent review of this completion. Nothing it found made the nodes diverge. The fixes:
+  - **Stranded writes.** The link was checked outside the outbox lock, and the outbox file was written before the lock was taken. A write could join the outbox just after reconnect put the link up: left there while the process was online, replayed after newer writes at the next episode, or never. A write is now queued only under the outbox lock, and only if the link is still down; reconnect puts the link up under that same lock. The analysis reports `stranded` (queued minus replayed and dropped) per run, which must be 0; it was 0 in all 30 episodes of the earlier smoke run.
+  - **Link races.** Every link change is now a compare-and-swap. Before:
+    - an operator's `go_offline` during the drain was overwritten when the drain put the link up;
+    - two concurrent reconnects could both replay, and both pop, so one entry was lost.
+    Now only one reconnect runs at a time, and an entry is removed by id.
+  - **An entry that cannot be encoded** (larger than a frame) kept the process offline for good. It is now dropped as `unsendable`.
+  - **Replay timestamps.** Replays kept their original timestamps. During a long episode they can be most of the cloud's last 31 writes, so they dragged the committed clients' clock (DL-072) back by up to the episode's length, beyond its 5 s slack, for every client. A replay now carries a fresh timestamp; obsolescence is still judged by the original one.
+  - **Counting across attempts.** A failed reconnect logged a fresh `offline_start` and lost its counts. Its conflicts were logged again on the next attempt. Attempts now continue one episode, with totals kept across them, and each conflict is logged once.
+  - **Closed-loop livelock.** A closed-loop user with no think time spun without yielding while offline; it now pauses 10 ms.
+  - **Cache.** Cached resource reads release expired holds, as the cloud does, and the cache prunes what expired over a minute ago.
+  - **Analysis.**
+    - Replays and catch-up reads are logged with phase `reconcile`, so `analyze.py` leaves them out of latency and throughput.
+    - Only episodes that begin in the measured window count.
+    - The delay plot has one panel per series.
+  - **Sweep.** It gained an r400-d10 point, so the update-rate series has three points.
+  - **Documented limits:**
+    - the conflict window is from the last catch-up, up to 2 s before the link went down, to the first catch-up after it. Changes in that span count even when they are the user's own, and later ones are missed;
+    - a serial replay converges only while a process writes more slowly than it replays;
+    - "down" means no request or reply; the TCP connections and the round-trip probes stay up.
+  - Evidence: `going_offline_during_the_replay_is_respected_and_nothing_is_lost`, `two_reconnects_at_once_do_not_replay_or_drop_twice`, `an_entry_that_cannot_be_encoded_is_dropped_not_kept_forever` (client), `nothing_is_queued_once_the_link_is_up_again` (unit), and `analysis/test_phase2_offline.py` (warm-up episode excluded, `stranded` = 0).
+- Measured 2026-12-04 in the emulated lab: sweep `experiments/sweeps/offline.toml` at commit `a08066f`, 5 seeds, 30 runs; analysis `analysis/phase2_offline.py`, summary and figure in `results/summary/offline/`. Every client process went offline for x seconds about every 20 s while the rest of the load ran.
+
+| Configuration | Episodes | Delay p50 / p95 (s) | Replayed / episode | Fetched / episode | Concurrent updates | Refused on replay |
+|---|---|---|---|---|---|---|
+| 5 s offline, 400 ops/s | 131 | 3.1 / 3.7 | 233 | 5,563 | 291 | 18 |
+| 10 s offline, 400 ops/s | 100 | 6.3 / 7.1 | 458 | 10,202 | 588 | 16 |
+| 20 s offline, 400 ops/s | 70 | 9.1 / 13.3 | 713 | 16,249 | 1,050 | 12 |
+| 10 s offline, 200 ops/s | 108 | 2.6 / 3.1 | 183 | 4,294 | 270 | 1 |
+| 10 s offline, 800 ops/s | 62 | 17.7 / 31.9 | 1,512 | 32,525 | 873 | 286 |
+
+  - **Correctness.** All 571 episodes reconciled. None was left unreconciled, and 0 writes were stranded: every queued write was replayed or dropped, and none was obsolete. 96–98% of offline reads were answered from the cache.
+  - **Refused on replay.** Every refusal (356 in episodes that began in the measured window, 585 counting warm-up and drain) was the planner's re-plan cap under contention ("resources kept changing; please retry", DL-063), the same refusal online clients get at these rates. None was a conflict with an offline change, and the client does not retry them.
+  - **The delay is the serial replay.** In the lab one replay costs about one commit, about 11 ms (DL-086's presence writes), so a process replays at most about 90 writes a second. At 800 ops/s a process writes about 63 a second while reconnecting, close to that bound. The delay therefore grows faster than the backlog: 17.7 s at the median and 31.9 s at p95 for 10 s offline. Every episode still converged.
+  - **Fix, not built:** replay different users in parallel, each in order. Order matters only per user, so this keeps the guarantees and divides the delay by the number of users with queued writes. The queue rule (online only when the queue is empty, under its lock) is unchanged by it.
+- Consequence of the fresh replay timestamp, not a bug: a report or offer queued offline is stored with the replay time as its report time, so its TTL or lease starts at the replay. It lives up to the time offline plus the reconciliation delay longer than the user asked, about 20–30 s in the sweeps. Everything still goes through the log, so the nodes agree.
+- Known, not fixed (stats only, suspected in review, not reproduced): if `go_offline` lands while a reconnect is finishing its last catch-up, a second reconnect can begin before the first clears the episode's totals. The second episode's counts can then be merged into or wiped by the first's. The outbox is not affected, since entries are removed by id. `rm-loadgen` calls these in sequence, so its numbers cannot be affected.

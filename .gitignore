@@ -33,3 +33,5 @@ __pycache__/
 # One resource plot per run: regenerate with analysis/analyze.py
 /results/summary/*/figures/resources_*.png
 /results/summary-*.log
+# Logs a sweep or watch session leaves next to the results
+/results/*.log

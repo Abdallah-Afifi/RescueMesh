@@ -556,3 +556,10 @@ def test_every_sweep_plans_and_keeps_weights_valid():
         sw = tomllib.loads(f.read_text())
         xs.setdefault(sw.get("x_name"), []).append(f.name)
     assert all(len(v) == 1 for v in xs.values()), xs  # S3: every sweep has its own x_name
+
+
+def test_loadgen_flags_render_booleans_as_bare_flags():
+    lg = {"processes": 2, "presence": True, "move_every_secs": 30, "users": 10, "unknown": 1}
+    assert rs.loadgen_flags(lg) == ["--processes", "2", "--users", "10", "--presence",
+                                    "--move-every-secs", "30"]
+    assert "--presence" not in rs.loadgen_flags({"presence": False})

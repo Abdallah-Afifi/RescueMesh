@@ -6,6 +6,7 @@
 //! a plan never depends on the executing node's clock.
 
 use crate::ids::{ClientId, IncidentId, ReqId, ResourceId};
+use crate::presence::{PresenceAnswer, PresenceOp, PresenceQuery, PresenceWrite};
 use serde::{Deserialize, Serialize};
 
 /// A logical campus zone, a vertex of the synthetic campus graph.
@@ -123,6 +124,9 @@ pub enum Op {
         available: u32,
         extend_lease_ms: Option<u64>,
     },
+    /// Register, refresh, move or leave the directory (Phase 2, spec p. 4).
+    /// Committed like any other write; applied by `crates/directory`.
+    Presence(PresenceOp),
     /// Read-only. Answered by any node from its applied state, which may be
     /// slightly behind the coordinator's.
     Query(Query),
@@ -139,6 +143,53 @@ pub enum Query {
     Incident(IncidentId),
     IncidentsInZone(ZoneId),
     Resource(ResourceId),
+    /// The directory of online users.
+    Presence(PresenceQuery),
+    /// What changed in some zones since a log position: the catch-up read of
+    /// a client that reconnects after being offline (Phase 2 plan,
+    /// workstream A; design log DL-082). Answered by [`OpResult::Changes`].
+    ChangesSince(ChangesSince),
+}
+
+/// Most distinct zones one [`Query::ChangesSince`] may name; more is refused.
+pub const MAX_CHANGE_ZONES: usize = 64;
+/// The largest `limit` a [`Query::ChangesSince`] may ask for. An answer is
+/// never cut inside one log entry, so it can exceed the limit by the items
+/// of one entry.
+pub const MAX_CHANGE_ITEMS: u32 = 1_000;
+
+/// A catch-up read: every incident and resource in `zones`, and every
+/// assignment to an incident in `zones`, written after log position `after`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangesSince {
+    /// At most [`MAX_CHANGE_ZONES`] distinct zones; duplicates are ignored.
+    pub zones: Vec<ZoneId>,
+    /// The `upto` of the client's previous answer, or 0 for everything.
+    pub after: crate::ids::Seq,
+    /// Most items wanted; capped at [`MAX_CHANGE_ITEMS`].
+    pub limit: u32,
+}
+
+/// The answer to [`Query::ChangesSince`].
+///
+/// Each item appears once, as last written, at the log position of that
+/// write. An item that was written after `after` and has since been pruned
+/// is missing: it had expired at least `PRUNE_SLACK_MS` before the prune
+/// (`incident::state`), so a client that holds an older copy already sees
+/// it as expired by its own TTL or lease.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Changes {
+    /// Each with the log position of its last write, which a client keeps as
+    /// that copy's version (offline reconciliation, DL-087).
+    pub incidents: Vec<(Incident, crate::ids::Seq)>,
+    pub resources: Vec<(ResourceOffer, crate::ids::Seq)>,
+    pub assignments: Vec<(Assignment, crate::ids::Seq)>,
+    /// The answer holds every change in `zones` up to this log position.
+    /// The client asks again with `after = upto` for anything newer.
+    pub upto: crate::ids::Seq,
+    /// False when the answer was cut at `limit`: more changes exist after
+    /// `upto`, and the client should ask again straight away.
+    pub complete: bool,
 }
 
 /// One client request as every module sees it.
@@ -172,6 +223,9 @@ pub enum Write {
     PutIncident(Incident),
     PutResource(ResourceOffer),
     PutAssignment(Assignment),
+    /// Applied by the directory, not the incident state; never part of the
+    /// planning snapshot (Phase 2 plan, decision 4).
+    Presence(PresenceWrite),
 }
 
 /// What the client receives.
@@ -182,6 +236,9 @@ pub enum OpResult {
     Incident(Option<Incident>),
     Incidents(Vec<Incident>),
     Resource(Option<ResourceOffer>),
+    Presence(PresenceAnswer),
+    /// The answer to a catch-up read ([`Query::ChangesSince`]).
+    Changes(Changes),
     /// The operation was understood but cannot be applied, for example an
     /// update to a resource that does not exist.
     Refused(String),

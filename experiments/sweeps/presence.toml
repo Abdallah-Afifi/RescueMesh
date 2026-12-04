@@ -1,0 +1,71 @@
+# Phase 2, workstream A (design log DL-086): what presence costs the commit
+# path, how fast the three directories converge, and whether they still
+# agree after the coordinator is silenced during churn.
+#
+#   experiments/docker/lab.sh ctl python3 experiments/run_sweep.py experiments/sweeps/presence.toml \
+#       --machines experiments/machines.docker.toml --base-config config/docker.toml --out results/raw/presence
+#   python analysis/presence.py results/raw/presence --out results/summary/presence
+#
+# The Phase 1 incident mix at a fixed 400 ops/s (open loop, below the
+# emulated lab's saturation of about 1,000-1,500 ops/s), with 0, 1,500, 3,000
+# and 6,000 users registered on top (4 processes per client machine). Each
+# user refreshes every 10 s on a 30 s lease (the defaults), moves zone about
+# once a minute and asks a discovery question about every 30 s, so 6,000
+# users add about 600 refreshes, 100 moves and 200 queries per second. The
+# x = 0 runs have the same users and mix with presence off: the baseline.
+#
+# 5 configurations x 5 seeds = 25 runs of about 100 s: ABOUT 45 MIN.
+name = "presence"
+base_config = "config/cluster.toml"
+seeds = [1, 2, 3, 4, 5]
+# Registrations are spread over the warm-up (at most one refresh interval),
+# so the measured window sees refreshes at their steady rate.
+warmup_secs = 15
+duration_secs = 40
+drain_secs = 10
+settle_secs = 3
+x_name = "users in the directory"
+
+[loadgen]
+processes = 4
+mode = "open"
+rate = 400
+mix = "report=60,offer=20,update=15,query=5"
+move_every_secs = 60
+discover_every_secs = 30
+
+[config]
+"inject.enabled" = false
+
+[[run]]
+label = "off"
+series = "presence"
+x = 0
+loadgen = { users = 125, presence = false }
+
+[[run]]
+label = "u1500"
+series = "presence"
+x = 1500
+loadgen = { users = 125, presence = true }
+
+[[run]]
+label = "u3000"
+series = "presence"
+x = 3000
+loadgen = { users = 250, presence = true }
+
+[[run]]
+label = "u6000"
+series = "presence"
+x = 6000
+loadgen = { users = 500, presence = true }
+
+# The coordinator is silenced for 10 s during churn: the directory must keep
+# serving and the three copies must agree again once it is back.
+[[run]]
+label = "u3000-fail"
+series = "presence, coordinator silenced"
+x = 3000
+loadgen = { users = 250, presence = true }
+failure = [{ at_s = 15, target = "coordinator", duration_ms = 10000 }]

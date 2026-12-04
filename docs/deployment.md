@@ -219,6 +219,7 @@ The sweeps in `experiments/sweeps/` each give their estimated wall-clock time in
 3. **Server failure:** the coordinator or the rank-1 node is silenced during load; service continues and a new coordinator is elected.
 4. **Recovery:** watched every 0.1 s from the moment of the silence. The silenced node goes Syncing, catches up to the peers' commit position, and only then becomes Active and takes work again.
 5. **Automatic injection:** the cluster restarts with `[inject] enabled = true`, and the cloud silences nodes by itself.
+6. **Peer discovery (Phase 2):** 1,000 users per client machine register in the replicated directory and keep moving between zones. `rm-ctl find` asks every node who is in a zone, who has a capability, and both; `rm-ctl directory` compares the three nodes' directory hashes (at the latest shared checkpoint while the users keep writing). `--skip-discovery` leaves it out.
 
 On machines with many cores, pass `--knob-threads` of about the cloud machine's core count (the node caps it at cores − 1), so the burner moves the node's CPU score visibly. See `docs/workstream-e.md` for all options. Rehearse it on the real machines at least once. Ctrl-C or `kill -TERM <pid of demo.sh>` stops every step and the cluster. A demo started as a background job ignores Ctrl-C, so use `kill -TERM` there. `python3 experiments/demo_helper.py stop` also cleans up, and the demo can be rerun from the start.
 
@@ -306,4 +307,4 @@ Then, on the presenting computer:
 experiments/demo.sh --attach --config config/lab.toml --pause --knob-threads 20
 ```
 
-That computer can be your laptop, if `nc -vz <cloud ip> 7000` works from it, or any lab machine; the demo needs only Python 3.11+, no packages. It watches the cluster and drives scenarios 1–4 with `rm-ctl`. For scenario 5, it tells you to restart the three cloud roles with `--auto-inject`. In attach mode, the load burst of scenario 1 is skipped, because only the client machines can start load.
+That computer can be your laptop, if `nc -vz <cloud ip> 7000` works from it, or any lab machine; the demo needs only Python 3.11+, no packages. It watches the cluster and drives scenarios 1–4 with `rm-ctl`. For scenario 5, it tells you to restart the three cloud roles with `--auto-inject`. For scenario 6, it tells you to restart the three client roles with `--presence`, so their users register in the directory. In attach mode, the load burst of scenario 1 is skipped, because only the client machines can start load.

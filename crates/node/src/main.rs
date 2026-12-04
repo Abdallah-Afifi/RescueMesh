@@ -16,6 +16,7 @@
 
 use clap::Parser;
 use client::EventLog;
+use directory::{Change, DirCfg, PresenceState, Sink, WithPresence};
 use incident::{IncidentPlanner, State};
 use node::dev::DevPool;
 use node::runtime::{self, NodeOpts, PlanSink, PoolFactory};
@@ -23,6 +24,7 @@ use node::{PlanPool, WorkerPool};
 use proto::NodeId;
 use proto::Planner;
 use proto::config::Config;
+use proto::event::EventKind;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -98,7 +100,11 @@ fn main() -> ExitCode {
     } else {
         // Workstream D's planner on workstream D's worker pool; finished plans
         // go back to the core task through the runtime's sink (DL-065).
-        let planner: Arc<dyn Planner> = Arc::new(IncidentPlanner::from_config(&cfg));
+        // Presence operations take the directory's branch (Phase 2, C).
+        let planner: Arc<dyn Planner> = Arc::new(WithPresence::new(
+            IncidentPlanner::from_config(&cfg),
+            DirCfg::from_config(&cfg),
+        ));
         let factory: PoolFactory = Box::new(move |sink: PlanSink| {
             let on_planned = Arc::new(move |req, plan, us| sink.done(req, plan, us));
             Box::new(WorkerPool::with_parts(
@@ -117,8 +123,11 @@ fn main() -> ExitCode {
          {threads} planning threads, {planner_name} planner",
         cfg.run.run_id, me.host, me.port, me.heartbeat_port, cfg.policy.ranker
     );
+    // The incident state with the directory beside it (Phase 2, C).
+    let state = PresenceState::new(State::new(), &DirCfg::from_config(&cfg))
+        .with_sink(presence_events(log.clone()));
     let opts = NodeOpts::new(id, cfg, inc, Some(log.clone()));
-    let node = match runtime::start(opts, Box::new(State::new()), pool) {
+    let node = match runtime::start(opts, Box::new(state), pool) {
         Ok(node) => node,
         Err(e) => {
             eprintln!("{id}: cannot start: {e}");
@@ -135,6 +144,46 @@ fn main() -> ExitCode {
         eprintln!("{id}: the core thread panicked");
         ExitCode::FAILURE
     }
+}
+
+/// Logs every directory change: `presence_register` for each applied write,
+/// with its outcome (ignored writes too; the analysis filters on
+/// `outcome`), `presence_move` when a live user's zone changes,
+/// `presence_expire` for each prune.
+fn presence_events(log: Arc<EventLog>) -> Sink {
+    Box::new(move |change| match change {
+        Change::Applied { seq, op, applied } => {
+            let user = applied.user.to_string();
+            let mut ev = log
+                .event(EventKind::PresenceRegister)
+                .field("user", user.clone())
+                .field("op", op)
+                .field("outcome", applied.outcome.as_str())
+                .field("seq", seq.0);
+            if let Some(z) = applied.zone {
+                ev = ev.field("zone", z.0);
+            }
+            if let Some(t) = applied.expires_at_ms {
+                ev = ev.field("expires_at_ms", t);
+            }
+            log.emit(ev);
+            if let Some((from, to)) = applied.moved {
+                log.emit(
+                    log.event(EventKind::PresenceMove)
+                        .field("user", user)
+                        .field("from", from.0)
+                        .field("to", to.0)
+                        .field("seq", seq.0),
+                );
+            }
+        }
+        Change::Pruned { seq, pruned } => log.emit(
+            log.event(EventKind::PresenceExpire)
+                .field("user", pruned.user.to_string())
+                .field("expires_at_ms", pruned.expires_at_ms)
+                .field("seq", seq.0),
+        ),
+    })
 }
 
 /// On SIGTERM or SIGINT: flush the event log and exit 0. Runs a one-thread

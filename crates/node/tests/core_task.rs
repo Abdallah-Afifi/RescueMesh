@@ -304,7 +304,7 @@ fn the_real_planner_keeps_assignments_consistent_under_faults() {
                             *per_incident.entry(a.incident).or_default() += 1;
                         }
                         Write::PutIncident(i) => latest_ms = latest_ms.max(i.reported_at_ms),
-                        Write::PutResource(_) => {}
+                        Write::PutResource(_) | Write::Presence(_) => {}
                     }
                 }
                 for w in writes {

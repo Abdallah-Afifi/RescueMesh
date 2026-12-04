@@ -284,6 +284,18 @@ impl Core {
                 let _ = reply.send(self.status_line());
                 return;
             }
+            Input::Operator(OpCmd::Directory(reply)) => {
+                let _ = reply.send(self.directory_line());
+                return;
+            }
+            Input::Operator(OpCmd::Find {
+                filter,
+                at_ms,
+                reply,
+            }) => {
+                let _ = reply.send(self.find_line(filter, at_ms));
+                return;
+            }
             Input::Operator(OpCmd::Silence {
                 target,
                 duration_ms,
@@ -502,6 +514,101 @@ impl Core {
                 .field("claim_timeout_ms", self.task.selector().claim_timeout_ms())
                 .field("silenced", self.net.is_silenced()),
         );
+    }
+
+    /// A read of this node's directory, as an operator asks it: at `at_ms`
+    /// if given (so `rm-ctl` can ask every node about the same moment),
+    /// else this machine's wall clock; from applied state whatever the
+    /// node's status.
+    fn operator_query(&self, q: proto::PresenceQuery, at_ms: Option<u64>) -> proto::OpResult {
+        let wall_ms = at_ms.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64)
+        });
+        let req = proto::Request {
+            id: proto::ReqId {
+                client: proto::ClientId {
+                    machine: 0,
+                    process: 0,
+                    user: 0,
+                },
+                incarnation: 0,
+                seq: 0,
+            },
+            sent_at_ms: wall_ms,
+            op: proto::Op::Query(proto::Query::Presence(q)),
+        };
+        self.task.query(&req)
+    }
+
+    /// Who matches `filter` here, as one line of JSON (`rm-ctl find`): the
+    /// number that matched and the first 20 users, in `ClientId` order.
+    /// Built with `serde_json`, so whatever a client put in its endpoint
+    /// cannot break the line.
+    fn find_line(&self, filter: proto::PresenceFilter, at_ms: Option<u64>) -> String {
+        let c = self.task.core();
+        match self.operator_query(proto::PresenceQuery::Find { filter, limit: 20 }, at_ms) {
+            proto::OpResult::Presence(proto::PresenceAnswer::Users {
+                records,
+                matched,
+                applied,
+            }) => {
+                let users: Vec<Value> = records
+                    .iter()
+                    .map(|r| {
+                        serde_json::json!({
+                            "user": r.user.to_string(),
+                            "role": format!("{:?}", r.role),
+                            "zone": r.zone.0,
+                            "caps": r.capabilities.iter().map(|k| format!("{k:?}")).collect::<Vec<_>>(),
+                            "endpoint": r.endpoint.addr,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "node": self.id.0,
+                    "status": format!("{:?}", c.status()),
+                    "applied": applied.0,
+                    "matched": matched,
+                    "users": users,
+                })
+                .to_string()
+            }
+            other => format!("error: this node keeps no directory ({other:?})"),
+        }
+    }
+
+    /// The directory digest as one line of JSON (`rm-ctl directory`).
+    /// Answered from applied state even while this node catches up, so the
+    /// demo can watch a rejoining node converge; `status` says whether it
+    /// is ACTIVE. The hash covers every stored record and does not depend
+    /// on the time; `online` is counted at this machine's wall clock.
+    fn directory_line(&self) -> String {
+        let c = self.task.core();
+        match self.operator_query(proto::PresenceQuery::Digest, None) {
+            proto::OpResult::Presence(proto::PresenceAnswer::Digest {
+                applied,
+                records,
+                online,
+                hash,
+                checkpoints,
+            }) => serde_json::json!({
+                "node": self.id.0,
+                "status": format!("{:?}", c.status()),
+                "silenced": c.is_silenced(),
+                "applied": applied.0,
+                "records": records,
+                "online": online,
+                "hash": format!("{hash:016x}"),
+                "checkpoints": checkpoints
+                    .iter()
+                    .map(|(s, h)| serde_json::json!([s.0, format!("{h:016x}")]))
+                    .collect::<Vec<_>>(),
+            })
+            .to_string(),
+            other => format!("error: this node keeps no directory ({other:?})"),
+        }
     }
 
     /// One line of JSON, written by hand so it needs no serde types.

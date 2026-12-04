@@ -11,7 +11,15 @@
 //! rm-ctl --config config/local.toml silence rank1
 //! rm-ctl --config config/local.toml load 2 --threads 8 --duration-ms 30000
 //! rm-ctl --config config/local.toml load 2 --threads 0
+//! rm-ctl --config config/local.toml directory
+//! rm-ctl --config config/local.toml find --zone 5 --capability medic
 //! ```
+//!
+//! `directory` asks every node for its directory digest and says whether
+//! the copies agree (Phase 2, DL-083): at the same applied position if the
+//! nodes reach one within `--tries` polls, otherwise at the latest digest
+//! checkpoint they all recorded, which is how the comparison works while
+//! presence refreshes keep the log moving.
 //!
 //! `silence` goes to the current coordinator, found with `status`, which
 //! commits it as an `INJECT` entry or says why it declines; if it cannot be
@@ -67,6 +75,160 @@ enum Cmd {
         #[arg(long, default_value_t = 0)]
         duration_ms: u64,
     },
+    /// Ask every node who is online in a zone, with a capability, or both,
+    /// and whether their answers agree (the peer-discovery demo).
+    Find {
+        #[arg(long)]
+        zone: Option<u16>,
+        /// medic, technician, security_officer, vehicle, generator,
+        /// first_aid_kit or volunteer.
+        #[arg(long)]
+        capability: Option<String>,
+    },
+    /// Check that the three copies of the presence directory agree.
+    Directory {
+        /// Polls, 200 ms apart, looking for all nodes at one applied
+        /// position before falling back to the checkpoints.
+        #[arg(long, default_value_t = 5)]
+        tries: u32,
+    },
+}
+
+/// `(applied, matched, users)` from one node's answer to `find`.
+fn find_answer(line: &str) -> Option<(u64, u64, Vec<String>)> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    let users = v
+        .get("users")?
+        .as_array()?
+        .iter()
+        .filter_map(|u| Some(u.get("user")?.as_str()?.to_owned()))
+        .collect();
+    Some((
+        v.get("applied")?.as_u64()?,
+        v.get("matched")?.as_u64()?,
+        users,
+    ))
+}
+
+/// One node's answer to `directory`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Digest {
+    node: u8,
+    status: String,
+    applied: u64,
+    records: u64,
+    online: u64,
+    hash: String,
+    checkpoints: Vec<(u64, String)>,
+}
+
+fn parse_digest(line: &str) -> Result<Digest, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(line).map_err(|_| format!("not a digest: {line}"))?;
+    let u = |k: &str| v.get(k).and_then(serde_json::Value::as_u64);
+    let s = |k: &str| v.get(k).and_then(serde_json::Value::as_str);
+    let checkpoints = v
+        .get("checkpoints")
+        .and_then(serde_json::Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| Some((c.get(0)?.as_u64()?, c.get(1)?.as_str()?.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Digest {
+        node: u("node")
+            .and_then(|n| u8::try_from(n).ok())
+            .ok_or("no node")?,
+        status: s("status").unwrap_or("?").to_owned(),
+        applied: u("applied").ok_or("no applied")?,
+        records: u("records").unwrap_or(0),
+        online: u("online").unwrap_or(0),
+        hash: s("hash").ok_or("no hash")?.to_owned(),
+        checkpoints,
+    })
+}
+
+/// How the copies compare.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Verdict {
+    /// Same hash at log position `at`; `live` if it is every node's current
+    /// position, otherwise a checkpoint.
+    Agree { at: u64, live: bool, nodes: usize },
+    /// Different hashes at the same position.
+    Differ { at: u64, live: bool },
+    /// Fewer than two answers, or no position they all have.
+    Unknown(String),
+}
+
+fn compare(ds: &[Digest]) -> Verdict {
+    if ds.len() < 2 {
+        return Verdict::Unknown(format!("{} node(s) answered", ds.len()));
+    }
+    let same = |pairs: Vec<&String>| pairs.windows(2).all(|w| w[0] == w[1]);
+    if ds.iter().all(|d| d.applied == ds[0].applied) {
+        let at = ds[0].applied;
+        return if same(ds.iter().map(|d| &d.hash).collect()) {
+            Verdict::Agree {
+                at,
+                live: true,
+                nodes: ds.len(),
+            }
+        } else {
+            Verdict::Differ { at, live: true }
+        };
+    }
+    // The latest checkpoint every node has.
+    let common = ds[0]
+        .checkpoints
+        .iter()
+        .rev()
+        .map(|c| c.0)
+        .find(|&at| ds.iter().all(|d| d.checkpoints.iter().any(|c| c.0 == at)));
+    let Some(at) = common else {
+        return Verdict::Unknown("the nodes are at different positions and share no checkpoint yet (one every 1,024 entries)".into());
+    };
+    let hashes: Vec<&String> = ds
+        .iter()
+        .filter_map(|d| d.checkpoints.iter().find(|c| c.0 == at).map(|c| &c.1))
+        .collect();
+    if same(hashes) {
+        Verdict::Agree {
+            at,
+            live: false,
+            nodes: ds.len(),
+        }
+    } else {
+        Verdict::Differ { at, live: false }
+    }
+}
+
+/// Every node's digest, printed as it arrives; the nodes that answered.
+fn poll_digests(cfg: &Config, print: bool) -> Vec<Digest> {
+    let mut out = Vec::new();
+    for id in NodeId::ALL {
+        match ask(cfg, id, "directory") {
+            Ok(line) => {
+                if print {
+                    println!("{line}");
+                }
+                match parse_digest(&line) {
+                    Ok(d) => out.push(d),
+                    Err(e) => eprintln!("{id}: {e}"),
+                }
+            }
+            Err(e) => {
+                if print {
+                    println!(
+                        "{{\"node\":{},\"error\":\"{}\"}}",
+                        id.0,
+                        e.replace('"', "'")
+                    );
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Sends one command line to `node` and returns its one-line answer.
@@ -190,6 +352,104 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
+        Cmd::Find { zone, capability } => {
+            let filter = match (zone, capability.as_deref()) {
+                (None, None) => "online".to_owned(),
+                (Some(z), None) => format!("zone {z}"),
+                (None, Some(k)) => format!("cap {k}"),
+                (Some(z), Some(k)) => format!("zone {z} cap {k}"),
+            };
+            // Every node judges expiry at the same moment: this one.
+            let at_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let line = format!("find {filter} at {at_ms}");
+            let mut answers = Vec::new();
+            for id in NodeId::ALL {
+                match ask(&cfg, id, &line) {
+                    Ok(a) if a.starts_with('{') => {
+                        println!("{a}");
+                        answers.push(find_answer(&a));
+                    }
+                    // Report it and ask the others anyway.
+                    Ok(a) => println!("{}", serde_json::json!({"node": id.0, "error": a})),
+                    Err(e) => println!("{}", serde_json::json!({"node": id.0, "error": e})),
+                }
+            }
+            let answers: Vec<_> = answers.into_iter().flatten().collect();
+            if answers.len() < 2 {
+                println!("unknown: {} node(s) answered", answers.len());
+                return ExitCode::FAILURE;
+            }
+            if answers
+                .iter()
+                .all(|a| a.1 == answers[0].1 && a.2 == answers[0].2)
+            {
+                println!(
+                    "agree: {} nodes give the same {} user(s)",
+                    answers.len(),
+                    answers[0].1
+                );
+                ExitCode::SUCCESS
+            } else if answers.iter().all(|a| a.0 == answers[0].0) {
+                println!("DIFFER at the same log position {}", answers[0].0);
+                ExitCode::FAILURE
+            } else {
+                // Under churn the nodes may be a few entries apart; the
+                // digest checkpoints compare them exactly (rm-ctl directory).
+                println!(
+                    "differ, but the nodes are at different log positions (try again, or rm-ctl directory)"
+                );
+                ExitCode::FAILURE
+            }
+        }
+        Cmd::Directory { tries } => {
+            let mut ds = Vec::new();
+            for k in 0..tries.max(1) {
+                if k > 0 {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                // Print only the last poll, so the output is one consistent set.
+                ds = poll_digests(&cfg, false);
+                if ds.len() >= 2 && ds.iter().all(|d| d.applied == ds[0].applied) {
+                    break;
+                }
+            }
+            for d in &ds {
+                println!(
+                    "{{\"node\":{},\"status\":\"{}\",\"applied\":{},\"records\":{},\"online\":{},\"hash\":\"{}\"}}",
+                    d.node, d.status, d.applied, d.records, d.online, d.hash
+                );
+            }
+            match compare(&ds) {
+                Verdict::Agree { at, live, nodes } => {
+                    println!(
+                        "agree: {nodes} nodes hold the same directory at log position {at} ({})",
+                        if live {
+                            "their current position"
+                        } else {
+                            "checkpoint"
+                        }
+                    );
+                    ExitCode::SUCCESS
+                }
+                Verdict::Differ { at, live } => {
+                    println!(
+                        "DIFFER: the directories differ at log position {at} ({})",
+                        if live {
+                            "current position"
+                        } else {
+                            "checkpoint"
+                        }
+                    );
+                    ExitCode::FAILURE
+                }
+                Verdict::Unknown(why) => {
+                    println!("unknown: {why}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Cmd::Load {
             node,
             threads,
@@ -220,5 +480,90 @@ fn main() -> ExitCode {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(node: u8, applied: u64, hash: &str, cps: &[(u64, &str)]) -> Digest {
+        Digest {
+            node,
+            status: "Active".into(),
+            applied,
+            records: 10,
+            online: 9,
+            hash: hash.into(),
+            checkpoints: cps.iter().map(|&(s, h)| (s, h.to_owned())).collect(),
+        }
+    }
+
+    #[test]
+    fn a_node_answer_parses() {
+        let line = r#"{"node":2,"status":"Active","silenced":false,"applied":4100,"records":12,"online":11,"hash":"00000000000000ab","checkpoints":[[1024,"0000000000000001"],[2048,"0000000000000002"]]}"#;
+        let got = parse_digest(line).unwrap();
+        assert_eq!(got.node, 2);
+        assert_eq!(got.applied, 4100);
+        assert_eq!(
+            got.checkpoints,
+            vec![
+                (1024, "0000000000000001".into()),
+                (2048, "0000000000000002".into())
+            ]
+        );
+        assert!(parse_digest("error: the node did not answer").is_err());
+    }
+
+    #[test]
+    fn same_position_compares_the_live_hash() {
+        let v = compare(&[d(1, 50, "a", &[]), d(2, 50, "a", &[]), d(3, 50, "a", &[])]);
+        assert_eq!(
+            v,
+            Verdict::Agree {
+                at: 50,
+                live: true,
+                nodes: 3
+            }
+        );
+        let v = compare(&[d(1, 50, "a", &[]), d(2, 50, "b", &[])]);
+        assert_eq!(v, Verdict::Differ { at: 50, live: true });
+    }
+
+    #[test]
+    fn different_positions_compare_the_latest_common_checkpoint() {
+        let v = compare(&[
+            d(1, 3100, "x", &[(1024, "p"), (2048, "q"), (3072, "r")]),
+            d(2, 3050, "y", &[(1024, "p"), (2048, "q"), (3072, "r")]),
+            d(3, 2900, "z", &[(1024, "p"), (2048, "q")]),
+        ]);
+        assert_eq!(
+            v,
+            Verdict::Agree {
+                at: 2048,
+                live: false,
+                nodes: 3
+            }
+        );
+        let v = compare(&[
+            d(1, 3100, "x", &[(2048, "q")]),
+            d(2, 3050, "y", &[(2048, "Q")]),
+        ]);
+        assert_eq!(
+            v,
+            Verdict::Differ {
+                at: 2048,
+                live: false
+            }
+        );
+    }
+
+    #[test]
+    fn too_few_answers_or_no_common_position_is_unknown() {
+        assert!(matches!(compare(&[d(1, 5, "a", &[])]), Verdict::Unknown(_)));
+        assert!(matches!(
+            compare(&[d(1, 900, "a", &[]), d(2, 800, "b", &[])]),
+            Verdict::Unknown(_)
+        ));
     }
 }

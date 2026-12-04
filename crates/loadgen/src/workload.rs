@@ -274,7 +274,7 @@ mod tests {
                     assert!(zone.0 < 30 && (1..=8).contains(&capacity));
                 }
                 Op::UpdateResource { resource, .. } => assert_eq!(resource, rid(1)),
-                Op::Query(_) => {}
+                Op::Query(_) | Op::Presence(_) => {}
             }
         }
         let share = |c: u32| f64::from(c) / f64::from(n);

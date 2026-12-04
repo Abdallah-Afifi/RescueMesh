@@ -1,0 +1,79 @@
+# Phase 2, workstream E (design log DL-087): offline operation and
+# reconciliation. Replaces the design matrix of the merged branch, which the
+# runner read as a plain Phase 1 run.
+#
+#   experiments/docker/lab.sh ctl python3 experiments/run_sweep.py experiments/sweeps/offline.toml \
+#       --machines experiments/machines.docker.toml --base-config config/docker.toml --out results/raw/offline
+#   python analysis/phase2_offline.py results/raw/offline --out results/summary/offline
+#
+# Every client process (4 per client machine) goes offline for x seconds at
+# a time, about every 20 s (exponential gaps), while the others keep writing:
+# its writes join the outbox, its reads use its cache, and on reconnecting it
+# catches up, replays and catches up again. Two series:
+#   - offline duration: 5, 10, 20 s at 400 ops/s;
+#   - update rate: 200, 400 and 800 ops/s at 10 s offline.
+# The delay grows with what the others wrote meanwhile and with the outbox.
+#
+# 6 configurations x 5 seeds = 30 runs of about 115 s: ABOUT 60 MIN.
+name = "offline"
+base_config = "config/cluster.toml"
+seeds = [1, 2, 3, 4, 5]
+warmup_secs = 10
+duration_secs = 60
+# Long enough for a process offline at the end to reconnect and replay.
+drain_secs = 30
+settle_secs = 3
+
+[loadgen]
+processes = 4
+users = 125
+mode = "open"
+rate = 400
+mix = "report=60,offer=20,update=15,query=5"
+offline_every_secs = 20
+cache_sync_secs = 2
+
+[config]
+"inject.enabled" = false
+
+[[run]]
+label = "d5"
+series = "offline duration, 400 ops/s"
+x = 5
+x_name = "offline episode (s)"
+loadgen = { offline_secs = 5 }
+
+[[run]]
+label = "d10"
+series = "offline duration, 400 ops/s"
+x = 10
+x_name = "offline episode (s)"
+loadgen = { offline_secs = 10 }
+
+[[run]]
+label = "d20"
+series = "offline duration, 400 ops/s"
+x = 20
+x_name = "offline episode (s)"
+loadgen = { offline_secs = 20 }
+
+[[run]]
+label = "r200-d10"
+series = "update rate, 10 s offline"
+x = 200
+x_name = "offered load (ops/s)"
+loadgen = { offline_secs = 10, rate = 200 }
+
+[[run]]
+label = "r400-d10"
+series = "update rate, 10 s offline"
+x = 400
+x_name = "offered load (ops/s)"
+loadgen = { offline_secs = 10 }
+
+[[run]]
+label = "r800-d10"
+series = "update rate, 10 s offline"
+x = 800
+x_name = "offered load (ops/s)"
+loadgen = { offline_secs = 10, rate = 800 }

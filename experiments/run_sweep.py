@@ -591,7 +591,34 @@ def preflight(cloud, clients, base_cfg, args) -> dict:
 
 VALID_TARGETS = {"1", "2", "3", "coordinator", "rank1"}
 VALID_KNOB_NODES = {"1", "2", "3", "coordinator"}
-LOADGEN_FLAGS = ["processes", "users", "mode", "rate", "think_ms", "mix", "max_inflight"]
+LOADGEN_FLAGS = ["processes", "users", "mode", "rate", "think_ms", "mix", "max_inflight",
+                 # Phase 2 presence workload (DL-084) and offline episodes (DL-087)
+                 "presence", "move_every_secs", "discover_every_secs",
+                 "offline_secs", "offline_every_secs", "offline_first_secs", "cache_sync_secs"]
+
+
+# The live demo's presence load (demo step 6, peer discovery): a zone move
+# about every 30 s and a discovery query about every 10 s per user, so the
+# directory visibly changes (DL-084).
+DEMO_PRESENCE_FLAGS = ["--move-every-secs", "30", "--discover-every-secs", "10"]
+
+
+def loadgen_flags(lg: dict) -> list[str]:
+    """The rm-loadgen flags for a run's [loadgen] table, in LOADGEN_FLAGS order.
+    A boolean is a bare flag when true (`presence = true` -> `--presence`) and
+    left out when false."""
+    out: list[str] = []
+    for k in LOADGEN_FLAGS:
+        if k not in lg:
+            continue
+        flag = f"--{k.replace('_', '-')}"
+        v = lg[k]
+        if isinstance(v, bool):
+            if v:
+                out.append(flag)
+        else:
+            out += [flag, str(v)]
+    return out
 
 
 def scheduled(sweep: dict, spec: dict, key: str, dict_needs_enabled: bool) -> list[dict]:
@@ -933,7 +960,7 @@ def _run_one(sweep: dict, spec: dict, seed: int, cloud, clients, base_cfg: dict,
         def local_time_of(c0_target_ms: float) -> float:
             return (c0_target_ms - skew_ms) / 1000.0
 
-        flags = " ".join(f"--{k.replace('_', '-')} {shlex.quote(str(lg[k]))}" for k in LOADGEN_FLAGS if k in lg)
+        flags = " ".join(shlex.quote(f) for f in loadgen_flags(lg))
         lg_args = (f"run --config {remote_cfg} --start-at-ms {start_at_ms} --seed {seed} "
                    f"--duration-secs {duration} --warmup-secs {warmup} --drain-secs {drain} {flags}")
         lg_timeout = (start_at_ms - c0_ms) / 1000 + warmup + duration + drain + args.loadgen_margin

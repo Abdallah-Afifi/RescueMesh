@@ -101,6 +101,43 @@ pub enum EventKind {
     /// `threads`, `duty_permille`, `duration_ms` (0: until stopped), `on`;
     /// the artificial CPU load of the load-imbalance demo started or stopped
     LoadKnob,
+    // Discovery and presence (Phase 2)
+    /// On a node, for every applied presence write: `user`, `op`
+    /// (register / refresh / move / deregister), `outcome` (see
+    /// `directory::Outcome`), `zone`, `seq`, `expires_at_ms`
+    PresenceRegister,
+    /// On a node, when a prune removes an expired record: `user`,
+    /// `expires_at_ms`, `seq` (the prune's log position)
+    PresenceExpire,
+    /// On a node, when an applied write changes a user's zone: `user`,
+    /// `from`, `to`, `seq`
+    PresenceMove,
+    /// On a client: `filter`, `results`, `matched`, `cached`, `latency_us`,
+    /// `applied` (the seq the answer reflects; absent when cached)
+    DiscoveryQuery,
+
+    // Offline operation (Phase 2, workstream E)
+    /// A client process's link to the cloud went down (DL-087): `process`,
+    /// `queued`.
+    OfflineStart,
+    /// It came back and reconnecting began: `offline_ms`, `queued`.
+    OfflineEnd,
+    /// Reconnection finished (DL-087): `offline_ms` (until the first
+    /// reconnect attempt), `delay_ms` (from the first attempt until the
+    /// final catch-up is done), `replayed`, `obsolete_dropped`,
+    /// `unsendable`, `fetched`, `pages`, `concurrent_updates`,
+    /// `refused_on_replay`, `upto`. Totals over every attempt of the episode.
+    Reconciled,
+    /// A write made while the link was down joined the outbox: req, `op`,
+    /// `queued` (outbox length).
+    OfflineQueued,
+    /// A read made while the link was down: `op`, `cached` (answered from
+    /// the local cache) or not.
+    OfflineRead,
+    /// A conflict found while reconciling: req, `conflict_type`
+    /// (`concurrent_update`, `refused_on_replay`, `unsendable`), `resource`
+    /// or `reason`. Reported once per request and episode.
+    Conflict,
 }
 
 impl Event {
