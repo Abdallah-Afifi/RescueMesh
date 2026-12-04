@@ -22,7 +22,7 @@
 //! to at most `f` more such processes, never back to the process it came
 //! from or to the origin's, with `hop + 1`. Duplicates are dropped by the
 //! seen set, so each process processes and forwards an update at most once,
-//! and an update makes at most `1 + f + f² + … + f^(h-1)` sends in all.
+//! and an update makes at most `f + f² + … + f^h` sends in all.
 //!
 //! **Direct fan-out** ([`Dissemination::Direct`]), the baseline. The origin
 //! sends to every process that hosts subscribers, with `hop_limit = 1`, and
@@ -125,6 +125,8 @@ pub struct Disseminator {
     /// Newest version of each item seen, with the item's expiry.
     items: HashMap<ItemKey, (ItemVersion, u64)>,
     next_seq: BTreeMap<ClientId, u64>,
+    /// The number before every origin's first update.
+    seq_base: u64,
 }
 
 impl Disseminator {
@@ -142,7 +144,15 @@ impl Disseminator {
             seen: SeenSet::new(cfg.seen_ttl_ms, cfg.seen_max),
             items: HashMap::new(),
             next_seq: BTreeMap::new(),
+            seq_base: 0,
         }
+    }
+
+    /// Update numbers of this process start after `base` (its start time,
+    /// in `peer::node`), so they differ from those of an earlier run.
+    pub fn with_seq_base(mut self, base: u64) -> Disseminator {
+        self.seq_base = base;
+        self
     }
 
     pub fn me(&self) -> ProcId {
@@ -285,7 +295,7 @@ impl Disseminator {
         now: u64,
         is_up: impl Fn(ProcId) -> bool,
     ) -> Published {
-        let seq = self.next_seq.entry(origin).or_insert(0);
+        let seq = self.next_seq.entry(origin).or_insert(self.seq_base);
         *seq += 1;
         let id = UpdateId { origin, seq: *seq };
         let expires = expires_at_ms
@@ -318,7 +328,9 @@ impl Disseminator {
                     to: users[0],
                 });
             } else {
-                hold_for.extend(users);
+                // Once per process: the receiving process delivers to every
+                // user of it that follows the zone (DL-091).
+                hold_for.push(users[0]);
             }
         }
         let sends = match self.strategy {
@@ -543,6 +555,31 @@ mod tests {
         );
         assert_eq!(p.sends.len(), 3);
         assert_eq!(p.hold_for, [user(2, 1)]);
+    }
+
+    #[test]
+    fn an_unreachable_process_is_held_for_once_however_many_users_follow() {
+        // Its process delivers to every user of it that follows the zone, so
+        // one held copy per process is enough (DL-091).
+        let mut d = world(Dissemination::Direct, 3, 3, 4);
+        let more: Vec<(ClientId, String)> = (1..=4)
+            .flat_map(|p| (1..=5).map(move |u| (user(p, u), format!("127.0.0.1:{}", 9000 + p))))
+            .collect();
+        d.learn_zone(ZoneId(7), &more);
+        let p = d.publish(
+            user(0, 1),
+            ZoneId(7),
+            ack(1),
+            ItemVersion::default(),
+            false,
+            None,
+            1_000,
+            0,
+            |p| p != proc(2),
+        );
+        assert_eq!(p.sends.len(), 3);
+        assert_eq!(p.hold_for.len(), 1, "{:?}", p.hold_for);
+        assert_eq!(ProcId::of(p.hold_for[0]), proc(2));
     }
 
     #[test]

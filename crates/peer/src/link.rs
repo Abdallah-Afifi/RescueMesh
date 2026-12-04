@@ -211,6 +211,13 @@ impl PeerLink {
 
     /// Resend the waiting messages on the next poll, and start the timeout
     /// afresh: a new connection, or this process came back from offline.
+    /// True if sent messages have waited at least `age_ms` without any
+    /// acknowledgment progress: the peer may have missed them while away.
+    pub fn stalled(&self, now: u64, age_ms: u64) -> bool {
+        self.waiting_since
+            .is_some_and(|t| now.saturating_sub(t) >= age_ms)
+    }
+
     pub fn kick(&mut self, now: u64) {
         self.force_retransmit = true;
         self.rto = self.cfg.retransmit_ms;

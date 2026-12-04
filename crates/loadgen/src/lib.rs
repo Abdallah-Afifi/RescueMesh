@@ -8,6 +8,7 @@
 pub mod conflict;
 pub mod frontend;
 pub mod p2p;
+pub mod p2p_demo;
 pub mod params;
 pub mod presence;
 pub mod sampler;

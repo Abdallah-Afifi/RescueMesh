@@ -6,7 +6,8 @@
 //! ```
 //!
 //! `run` starts the worker processes itself; `worker` is the hidden
-//! subcommand it starts them with. `conflict` is demo step 9, a scripted
+//! subcommand it starts them with. `p2p-demo` is demo step 7, a direct
+//! exchange between peers (DL-091); `conflict` is demo step 9, a scripted
 //! conflicting claim (DL-090).
 
 use clap::{Parser, Subcommand};
@@ -53,6 +54,16 @@ enum Cmd {
         /// How long the offline client stays away after the others claim.
         #[arg(long, default_value_t = 5.0)]
         offline_secs: f64,
+    },
+    /// Demo step 7: two client processes find each other in the directory
+    /// and exchange updates directly; narrated as it happens.
+    P2pDemo {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long, default_value_t = 1)]
+        machine: u16,
+        #[arg(long, default_value_t = 5)]
+        zone: u16,
     },
     /// One client process. Started by `run`; not meant to be run by hand.
     #[command(hide = true)]
@@ -111,6 +122,16 @@ async fn main() -> ExitCode {
                     offline_secs,
                 })
                 .await
+            }
+            Err(e) => Err(e.to_string()),
+        },
+        Cmd::P2pDemo {
+            config,
+            machine,
+            zone,
+        } => match Config::load(&config) {
+            Ok(cfg) => {
+                loadgen::p2p_demo::run(loadgen::p2p_demo::P2pDemoArgs { cfg, machine, zone }).await
             }
             Err(e) => Err(e.to_string()),
         },
