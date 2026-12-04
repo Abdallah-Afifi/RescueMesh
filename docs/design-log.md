@@ -980,6 +980,42 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
 - **Analysis, second review:** `analysis/presence.py` removes each machine's clock offset before comparing times across machines, as `analyze.py` does, and counts ignored writes apart.
 - Evidence: `crates/directory/tests/clocks.rs`. Four of its tests fail on the branch as reviewed: two fast users, a third of the writers fast, the old run's late refresh, and the move after a lapse. `a_majority_that_vanishes_without_leaving_is_still_pruned` guards the window's liveness, and `a_cut_answer_does_not_answer_a_larger_query` the cache fix. From the second review, four more fail on the first version of this fix and pass now: everyone leaves, then a 10-minute pause; everyone crashes, then a 10-minute or 1-day pause (new users online within three rounds either way); 20 fast users refreshing every second among 40 honest ones; a client whose clock was set back. Also `more_zones_than_allowed_are_refused_not_cut`, and an endpoint with quotes, a backslash and a newline in `phase2_localhost.rs`. All 20 tests of `cases.rs` pass unchanged.
 
+## DL-086. Presence measured: refresh cost, convergence, agreement, failover; batching not needed
+
+- Date: 2026-12-04. Status: agreed (A). Phase 2 plan, decision 1 and workstream A's measurements.
+- Setup:
+  - Sweep `experiments/sweeps/presence.toml` in the emulated lab (DL-077: six containers with 3 CPUs each and the lab's 3.3 ms round trip), 5 seeds, at commit `7ed6978`. Later commits touch no path used without an offline manager.
+  - The Phase 1 incident mix at a fixed 400 ops/s, open loop, with 0, 1,500, 3,000 and 6,000 users registered on top. Each user refreshes every 10 s on a 30 s lease, moves about once a minute and asks a discovery question about every 30 s.
+  - A fifth configuration silences the coordinator for 10 s, 15 s into the measured window.
+  - Analysis: `analysis/presence.py` and `analysis/analyze.py`; summaries in `results/summary/presence/` and `results/summary/presence-phase1/`.
+- Results (means over 5 seeds, 95% intervals in the summary):
+
+| Users | Presence writes/s | Log entries/s | Incident p50 / p99 (ms) | Presence write p50 / p99 (ms) | Convergence p50 / p99 (ms) | Discovery p50 / p99 (ms) | Node RSS growth (MB/min) |
+|---|---|---|---|---|---|---|---|
+| 0 | 0 | – | 13.4 / 31.9 | – | – | – | 43 |
+| 1,500 | 162 | 543 | 12.6 / 29.4 | 11.2 / 23.1 | 3.3 / 10.1 | 3.1 / 4.0 | 46 |
+| 3,000 | 324 | 704 | 12.4 / 26.9 | 11.1 / 22.6 | 3.1 / 8.9 | 3.1 / 4.0 | 50 |
+| 6,000 | 648 | 1,027 | 12.3 / 25.3 | 11.0 / 22.6 | 2.8 / 6.9 | 3.1 / 4.0 | 58 |
+| 3,000, coordinator silenced | 324 | 704 | 12.3 / 45.8 | 11.0 / 26.1 | 3.7 / 9,626 | 3.2 / 4.1 | 101 |
+
+  Columns:
+  - Convergence: from the first to the last of the three nodes applying a committed presence entry. In the silence runs, its p99 is the silenced node applying, once awake, the entries it missed, which is about the silence's length.
+  - Discovery: queries answered by a node, not the client's cache.
+- **Decision 1 verdict: refresh batching is not needed at these loads.** Presence writes add up to 648 writes/s, and the log takes 1,027 entries/s in all. The incident latency did not rise: its p50 is flat, and its p99 fell from 31.9 to 25.3 ms. The fall is likely because busier nodes and replication spend less time waking up; this is not verified. At the defaults, batching would matter only beyond the emulated lab's saturation, about 1,000–1,500 requests/s of planning work (DL-077).
+- **Agreement.** Over 474,000 committed presence entries, every one was applied by all three nodes with the same outcome: none missing, no mismatch, none ignored. That includes the five runs where the coordinator was silenced and the woken node caught up.
+- **Service under failure.** 16,125 presence writes were committed while the coordinator was silent. Phase 1 behaviour is unchanged under presence load:
+
+| Measure | With presence load | Phase 1 `failure` sweep |
+|---|---|---|
+| Failover | 0.5 s | 0.5–0.67 s, at 200–1,000 ops/s |
+| Detection | 0.23 s | |
+| View removal | 0.33 s | |
+| Rejoin and catch-up | 0.33 s, 7,184 entries | |
+| False suspicions or wrongful removals | none in 25 runs | |
+
+- **Memory: a limit.** The log is held in memory and never truncated (DL-022), so node memory grows by about 43 MB a minute at 400 ops/s, and 58 MB a minute with 6,000 users. That bounds a single run of the cluster to tens of minutes at these rates: an hour at 6,000 users is about 3.5 GB per node. Sweeps restart the nodes for every run, and the demo runs for minutes. A long-lived deployment would need log compaction behind a snapshot, which is out of this project's scope.
+- **Not measured here** (owner C): expiry accuracy and how often an answer contains a user who already left.
+
 ## DL-087. Offline operation completed: link states, outbox replay under original ids, catch-up, conflicts
 
 - Date: 2026-12-04. Status: agreed (A, completing E at the team's request). Phase 2 plan, decisions 9 to 11. Workstream E's first version (Sara, commit `0a8d1b4`) was merged with its outbox, version vectors and offline switch. An independent review found that it was an interface, not yet connected to the cloud, and that it had bugs:
@@ -1046,42 +1082,6 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
     - a serial replay converges only while a process writes more slowly than it replays;
     - "down" means no request or reply; the TCP connections and the round-trip probes stay up.
   - Evidence: `going_offline_during_the_replay_is_respected_and_nothing_is_lost`, `two_reconnects_at_once_do_not_replay_or_drop_twice`, `an_entry_that_cannot_be_encoded_is_dropped_not_kept_forever` (client), `nothing_is_queued_once_the_link_is_up_again` (unit), and `analysis/test_phase2_offline.py` (warm-up episode excluded, `stranded` = 0).
-
-## DL-086. Presence measured: refresh cost, convergence, agreement, failover; batching not needed
-
-- Date: 2026-12-04. Status: agreed (A). Phase 2 plan, decision 1 and workstream A's measurements.
-- Setup:
-  - Sweep `experiments/sweeps/presence.toml` in the emulated lab (DL-077: six containers with 3 CPUs each and the lab's 3.3 ms round trip), 5 seeds, at commit `7ed6978`. Later commits touch no path used without an offline manager.
-  - The Phase 1 incident mix at a fixed 400 ops/s, open loop, with 0, 1,500, 3,000 and 6,000 users registered on top. Each user refreshes every 10 s on a 30 s lease, moves about once a minute and asks a discovery question about every 30 s.
-  - A fifth configuration silences the coordinator for 10 s, 15 s into the measured window.
-  - Analysis: `analysis/presence.py` and `analysis/analyze.py`; summaries in `results/summary/presence/` and `results/summary/presence-phase1/`.
-- Results (means over 5 seeds, 95% intervals in the summary):
-
-| Users | Presence writes/s | Log entries/s | Incident p50 / p99 (ms) | Presence write p50 / p99 (ms) | Convergence p50 / p99 (ms) | Discovery p50 / p99 (ms) | Node RSS growth (MB/min) |
-|---|---|---|---|---|---|---|---|
-| 0 | 0 | – | 13.4 / 31.9 | – | – | – | 43 |
-| 1,500 | 162 | 543 | 12.6 / 29.4 | 11.2 / 23.1 | 3.3 / 10.1 | 3.1 / 4.0 | 46 |
-| 3,000 | 324 | 704 | 12.4 / 26.9 | 11.1 / 22.6 | 3.1 / 8.9 | 3.1 / 4.0 | 50 |
-| 6,000 | 648 | 1,027 | 12.3 / 25.3 | 11.0 / 22.6 | 2.8 / 6.9 | 3.1 / 4.0 | 58 |
-| 3,000, coordinator silenced | 324 | 704 | 12.3 / 45.8 | 11.0 / 26.1 | 3.7 / 9,626 | 3.2 / 4.1 | 101 |
-
-  Columns:
-  - Convergence: from the first to the last of the three nodes applying a committed presence entry. In the silence runs, its p99 is the silenced node applying, once awake, the entries it missed, which is about the silence's length.
-  - Discovery: queries answered by a node, not the client's cache.
-- **Decision 1 verdict: refresh batching is not needed at these loads.** Presence writes add up to 648 writes/s, and the log takes 1,027 entries/s in all. The incident latency did not rise: its p50 is flat, and its p99 fell from 31.9 to 25.3 ms. The fall is likely because busier nodes and replication spend less time waking up; this is not verified. At the defaults, batching would matter only beyond the emulated lab's saturation, about 1,000–1,500 requests/s of planning work (DL-077).
-- **Agreement.** Over 474,000 committed presence entries, every one was applied by all three nodes with the same outcome: none missing, no mismatch, none ignored. That includes the five runs where the coordinator was silenced and the woken node caught up.
-- **Service under failure.** 16,125 presence writes were committed while the coordinator was silent. Phase 1 behaviour is unchanged under presence load:
-
-| Measure | With presence load | Phase 1 `failure` sweep |
-|---|---|---|
-| Failover | 0.5 s | 0.5–0.67 s, at 200–1,000 ops/s |
-| Detection | 0.23 s | |
-| View removal | 0.33 s | |
-| Rejoin and catch-up | 0.33 s, 7,184 entries | |
-| False suspicions or wrongful removals | none in 25 runs | |
-
-- **Memory: a limit.** The log is held in memory and never truncated (DL-022), so node memory grows by about 43 MB a minute at 400 ops/s, and 58 MB a minute with 6,000 users. That bounds a single run of the cluster to tens of minutes at these rates: an hour at 6,000 users is about 3.5 GB per node. Sweeps restart the nodes for every run, and the demo runs for minutes. A long-lived deployment would need log compaction behind a snapshot, which is out of this project's scope.
-- **Not measured here** (owner C): expiry accuracy and how often an answer contains a user who already left.
 - Measured 2026-12-04 in the emulated lab: sweep `experiments/sweeps/offline.toml` at commit `a08066f`, 5 seeds, 30 runs; analysis `analysis/phase2_offline.py`, summary and figure in `results/summary/offline/`. Every client process went offline for x seconds about every 20 s while the rest of the load ran.
 
 | Configuration | Episodes | Delay p50 / p95 (s) | Replayed / episode | Fetched / episode | Concurrent updates | Refused on replay |
@@ -1096,3 +1096,5 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - **Refused on replay.** Every refusal (356 in episodes that began in the measured window, 585 counting warm-up and drain) was the planner's re-plan cap under contention ("resources kept changing; please retry", DL-063), the same refusal online clients get at these rates. None was a conflict with an offline change, and the client does not retry them.
   - **The delay is the serial replay.** In the lab one replay costs about one commit, about 11 ms (DL-086's presence writes), so a process replays at most about 90 writes a second. At 800 ops/s a process writes about 63 a second while reconnecting, close to that bound. The delay therefore grows faster than the backlog: 17.7 s at the median and 31.9 s at p95 for 10 s offline. Every episode still converged.
   - **Fix, not built:** replay different users in parallel, each in order. Order matters only per user, so this keeps the guarantees and divides the delay by the number of users with queued writes. The queue rule (online only when the queue is empty, under its lock) is unchanged by it.
+- Consequence of the fresh replay timestamp, not a bug: a report or offer queued offline is stored with the replay time as its report time, so its TTL or lease starts at the replay. It lives up to the time offline plus the reconciliation delay longer than the user asked, about 20–30 s in the sweeps. Everything still goes through the log, so the nodes agree.
+- Known, not fixed (stats only, suspected in review, not reproduced): if `go_offline` lands while a reconnect is finishing its last catch-up, a second reconnect can begin before the first clears the episode's totals. The second episode's counts can then be merged into or wiped by the first's. The outbox is not affected, since entries are removed by id. `rm-loadgen` calls these in sequence, so its numbers cannot be affected.
