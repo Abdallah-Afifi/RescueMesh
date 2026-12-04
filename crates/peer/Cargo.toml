@@ -1,0 +1,31 @@
+[package]
+name = "peer"
+version = "0.1.0"
+description = "Peer-to-peer transport and bounded dissemination between client processes (workstream B, Phase 2)"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rm-peer-bench"
+path = "src/bin/bench.rs"
+
+[dependencies]
+proto.workspace = true
+# The event-log writer, the seeded random numbers, the offline switch
+# (`OfflineManager`) and version vectors (`VersionVector`) of workstream E,
+# and `Presence::discover` of workstream C.
+client.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+tokio = { workspace = true }
+
+[dev-dependencies]
+# The end-to-end test starts three real cloud nodes exactly as rm-node does,
+# to show that peer payloads never pass through them.
+node = { path = "../node" }
+directory.workspace = true
+incident.workspace = true
+
+[lints]
+workspace = true
