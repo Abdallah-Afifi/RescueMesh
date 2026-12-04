@@ -32,6 +32,8 @@ pub struct Config {
     pub client: ClientCfg,
     #[serde(default)]
     pub presence: PresenceCfg,
+    #[serde(default)]
+    pub p2p: P2pCfg,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -276,6 +278,82 @@ impl Default for PresenceCfg {
     }
 }
 
+/// How updates reach the subscribers of a zone (Phase 2 plan, decision 6).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dissemination {
+    /// Bounded gossip: the origin sends to at most `fanout` subscribers, and
+    /// each process that receives an update for the first time forwards it
+    /// to at most `fanout` more while `hop < hops`.
+    #[default]
+    Gossip,
+    /// The baseline: the origin sends to every subscriber, and nobody
+    /// forwards.
+    Direct,
+}
+
+/// Peer-to-peer transport and dissemination (Phase 2, `crates/peer`,
+/// design log DL-088). Durations in milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct P2pCfg {
+    pub strategy: Dissemination,
+    /// `f`: most peer endpoints one process sends or forwards an update to.
+    pub fanout: u32,
+    /// `h`: most peer transmissions an update makes from its origin.
+    pub hops: u8,
+    /// How long a process remembers an update id it has seen. Also the age
+    /// past which an arriving update is dropped as stale, so a copy that
+    /// outlives its entry is never processed twice.
+    pub seen_ttl_ms: u64,
+    /// Most ids remembered at once; the oldest are forgotten first.
+    pub seen_max: usize,
+    /// `R`: most updates held for one offline user.
+    pub retention: usize,
+    /// Most offline users updates are held for at once.
+    pub pending_max_destinations: usize,
+    /// Longest an update is held, whatever its item's TTL.
+    pub pending_max_ms: u64,
+    /// First retransmission of an unacknowledged peer message.
+    pub retransmit_ms: u64,
+    /// Longest wait before a bare acknowledgment.
+    pub ack_delay_ms: u64,
+    /// Retransmissions of one message before its peer counts as unreachable.
+    pub max_retries: u32,
+    /// Time without acknowledgment progress, while messages are waiting,
+    /// after which a peer counts as unreachable.
+    pub peer_timeout_ms: u64,
+    /// First and longest wait before probing an unreachable peer again.
+    pub reconnect_min_ms: u64,
+    pub reconnect_max_ms: u64,
+    pub connect_timeout_ms: u64,
+    /// How long a discovery answer about a zone's subscribers is reused.
+    pub discovery_refresh_ms: u64,
+}
+
+impl Default for P2pCfg {
+    fn default() -> Self {
+        P2pCfg {
+            strategy: Dissemination::Gossip,
+            fanout: 3,
+            hops: 3,
+            seen_ttl_ms: 60_000,
+            seen_max: 200_000,
+            retention: 32,
+            pending_max_destinations: 4_096,
+            pending_max_ms: 120_000,
+            retransmit_ms: 200,
+            ack_delay_ms: 20,
+            max_retries: 5,
+            peer_timeout_ms: 3_000,
+            reconnect_min_ms: 500,
+            reconnect_max_ms: 5_000,
+            connect_timeout_ms: 1_000,
+            discovery_refresh_ms: 2_000,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum ConfigError {
     Read(PathBuf, std::io::Error),
@@ -453,6 +531,34 @@ impl Config {
             e.push("presence.max_answer and max_capabilities must be positive".into());
         }
 
+        let q = &self.p2p;
+        if q.fanout == 0 || q.hops == 0 {
+            e.push("p2p.fanout and p2p.hops must be positive".into());
+        }
+        if q.seen_ttl_ms == 0 || q.seen_max == 0 {
+            e.push("p2p.seen_ttl_ms and p2p.seen_max must be positive".into());
+        }
+        if q.retention == 0 || q.pending_max_destinations == 0 || q.pending_max_ms == 0 {
+            e.push("p2p retention limits must be positive".into());
+        }
+        if q.retransmit_ms == 0 || q.ack_delay_ms >= q.retransmit_ms {
+            e.push(
+                "p2p.ack_delay_ms must be shorter than retransmit_ms, which must be positive"
+                    .into(),
+            );
+        }
+        if q.max_retries == 0 || q.peer_timeout_ms <= q.retransmit_ms {
+            e.push(
+                "p2p.max_retries must be positive and peer_timeout_ms exceed retransmit_ms".into(),
+            );
+        }
+        if q.reconnect_min_ms == 0 || q.reconnect_min_ms > q.reconnect_max_ms {
+            e.push("p2p.reconnect_min_ms must be positive and at most reconnect_max_ms".into());
+        }
+        if q.connect_timeout_ms == 0 {
+            e.push("p2p.connect_timeout_ms must be positive".into());
+        }
+
         if e.is_empty() {
             Ok(())
         } else {
@@ -521,6 +627,24 @@ mod tests {
             panic!("expected invalid")
         };
         assert!(errs.iter().any(|e| e.contains("IPv4")), "{errs:?}");
+    }
+
+    #[test]
+    fn the_p2p_section_parses_and_is_checked() {
+        let text = format!(
+            "{EXAMPLE}\n[p2p]\nstrategy = \"direct\"\nfanout = 4\nhops = 2\nretention = 8\n"
+        );
+        let cfg = Config::parse(&text).unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.p2p.strategy, Dissemination::Direct);
+        assert_eq!((cfg.p2p.fanout, cfg.p2p.hops, cfg.p2p.retention), (4, 2, 8));
+        let mut bad = cfg.clone();
+        bad.p2p.hops = 0;
+        bad.p2p.ack_delay_ms = bad.p2p.retransmit_ms;
+        let Err(ConfigError::Invalid(errs)) = bad.validate() else {
+            panic!("expected invalid")
+        };
+        assert_eq!(errs.len(), 2, "{errs:?}");
     }
 
     #[test]
