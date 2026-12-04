@@ -73,7 +73,7 @@ Hanna built the crate `crates/peer`, the messages in `crates/proto/src/peer.rs`,
 The cloud never carries peer payloads:
 - `crates/peer/tests/cloud.rs` checks this against three real nodes;
 - demo step 7 prints the bytes;
-- the lab sweep compares the client-to-cloud bytes per operation with and without the peer layer.
+- the lab sweep compares the nodes' received bytes per client request with and without the peer layer.
 
 ## In `rm-loadgen` (`--p2p`, with `--presence`; DL-091)
 
@@ -118,7 +118,7 @@ The cloud never carries peer payloads:
 
 - **Loopback** (`rm-peer-bench sweep`, `results/summary/p2p/`, DL-088): one machine, up to 64 processes with one user each, direct against gossip at several `f` and `h`, 3 seeds.
   - The offline rows do not measure holding for an offline peer. The bench shortened the timeout to 1 s and its offline windows were shorter than that, so they measured the resend bug fixed in DL-091.
-- **Emulated lab** (`experiments/sweeps/p2p.toml`, `analysis/phase2_p2p.py`, `results/summary/p2p-lab/`, DL-091): three client machines, 12 or 24 processes with 40 users each, the Phase 1 workload at 200 ops/s, 5 seeds. It compares:
+- **Emulated lab** (`experiments/sweeps/p2p.toml`, `analysis/phase2_p2p.py`; results to come in `results/summary/p2p-lab/`, DL-091): three client machines, 12 or 24 processes with 40 users each, the Phase 1 workload at 200 ops/s, 5 seeds. It compares:
   - direct against gossip (`f`, `h`);
   - a quarter of the processes going offline;
   - a baseline without the peer layer.

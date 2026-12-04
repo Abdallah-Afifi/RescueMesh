@@ -182,6 +182,49 @@ pub async fn run(args: P2pDemoArgs) -> Result<(), String> {
             lat.get(lat.len() / 2).copied().unwrap_or(-1)
         ),
     );
+    if got < n {
+        return Err(format!("B received {got} of {n} incident summaries"));
+    }
+    // A resource update too (spec p. 6: "incident/resource updates").
+    let offer = proto::ResourceOffer {
+        id: ReqId {
+            client: a,
+            incarnation: 1,
+            seq: 1_000,
+        },
+        owner: a,
+        kind: proto::ResourceKind::Medic,
+        capacity: 2,
+        available: 2,
+        zone,
+        expires_at_ms: now_ms() + 600_000,
+        holds: Vec::new(),
+    };
+    pa.publish(
+        a,
+        zone,
+        Payload::ResourceOffer(offer),
+        ItemVersion::default(),
+        false,
+    )
+    .map_err(|e| e.to_string())?;
+    loop {
+        match next(&mut rxb, 5).await {
+            Some(d) => {
+                if let Payload::ResourceOffer(r) = &d.update.payload {
+                    say(
+                        t0,
+                        &format!(
+                            "A offers a medic ({} units); B receives the resource offer directly",
+                            r.capacity
+                        ),
+                    );
+                    break;
+                }
+            }
+            None => return Err("B did not receive the resource offer within 5 s".into()),
+        }
+    }
     pb.publish(
         b,
         zone,
@@ -205,10 +248,7 @@ pub async fn run(args: P2pDemoArgs) -> Result<(), String> {
                     break;
                 }
             }
-            None => {
-                say(t0, "no acknowledgment within 5 s");
-                break;
-            }
+            None => return Err("A did not receive the acknowledgment within 5 s".into()),
         }
     }
 
@@ -258,10 +298,7 @@ pub async fn run(args: P2pDemoArgs) -> Result<(), String> {
                 break;
             }
             Some(_) => {}
-            None => {
-                say(t0, "the held update did not arrive within 10 s");
-                break;
-            }
+            None => return Err("the held update did not arrive within 10 s".into()),
         }
     }
 

@@ -16,8 +16,8 @@
 #   - 24 processes (8 per machine): direct, gossip f=3 h=3, gossip f=4 h=3;
 #   - 12 processes, one in four going offline 10 s about every 20 s: direct
 #     and gossip f=3 h=3 (pending updates);
-#   - the same load without the peer layer: the client-to-cloud bytes per
-#     operation, against which the runs with it show that the peer payload
+#   - the same load without the peer layer: the nodes' received bytes per
+#     client request, against which the runs with it show that the peer payload
 #     does not pass through the cloud.
 #
 # 9 configurations x 5 seeds = 45 runs of about 75 s: ABOUT 60 MIN.

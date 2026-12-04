@@ -1283,7 +1283,8 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - discovery through the directory;
   - incident summaries with a 2 KB photo and an acknowledgment, directly between two processes;
   - one update held for the offline process and delivered on its return;
-  - the bytes: about 43 KB between the peers, 0 bytes to the cloud after discovery, on a local cluster.
+  - a resource offer;
+  - the bytes. In one illustrative local run, about 43 KB went between the peers, and the only cloud traffic after discovery was presence refreshes. This is not a committed measurement.
 - **A second review (read-only, same day), fixed before any lab measurement:**
   - **Measurement:**
     - The analysis dropped the run without the peer layer, so the bytes comparison had no baseline.
@@ -1300,5 +1301,7 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - **The resend on a fresh hello reset the failure timer,** delaying Down for a peer that answers hellos but never acknowledges. It now resends without touching the timer.
   - **The demo** now checks that B is in the directory's answer, and says the cloud bytes it shows are presence refreshes.
   - **Tests:** `crates/loadgen/tests/p2p.rs` runs two workers with `--p2p` against three real nodes. They exchange incident summaries, resource offers and acknowledgments, and no node logs a peer event.
-- **Measurements:** `experiments/sweeps/p2p.toml` and `analysis/phase2_p2p.py`, below.
+- **Measurements:** `experiments/sweeps/p2p.toml` and `analysis/phase2_p2p.py`; the lab results are to come, from the final runs on the merged code.
+  - `f` and `h` vary together, and `f` alone at 24 processes. The loopback sweep (`results/summary/p2p/`) varies `h` alone.
+  - Runs with the peer layer also make discovery reads, up to one per zone every 2 s per process. These count as client requests at the nodes, so the nodes' bytes per request show the direction, not an exact zero. The direct evidence that peer payloads never reach the nodes is that no node logs a peer event (`crates/loadgen/tests/p2p.rs`), and the nodes' counters in `crates/peer/tests/cloud.rs`.
 

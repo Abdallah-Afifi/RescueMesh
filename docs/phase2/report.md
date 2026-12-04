@@ -32,7 +32,7 @@ client machine (x3)                                   cloud node (x3), one proce
   - leases (D, DL-090).
 
   A client multicasts each request to the three nodes, MWBE elects the executor, the executor plans it, the coordinator orders it in the log, and every node applies it in log order. Duplicates are suppressed by request id (I1), and concurrent plans are serialised by the version check (I3).
-- **What is not committed** goes directly between client processes: incident summaries and acknowledgments, disseminated to a zone's followers (B, DL-088, DL-091). The cloud only tells peers where each other is (discovery).
+- **What is not committed** goes directly between client processes: incident summaries, resource offers, assignment updates and acknowledgments, disseminated to a zone's followers (B, DL-088, DL-091). The cloud only tells peers where each other is (discovery).
 - **The client process** is the unit of everything client-side. One peer listener per process is the endpoint of all its users (plan decision 5), and one offline switch per process takes all its traffic down (decision 11). Its outbox and its cache of the cloud's state serve all its users (E, DL-087).
 - **Phase 1 is unchanged** underneath: the election, failure detection, views, rejoin and fault injection. A node that rejoins rebuilds the directory and the leases from the log like everything else.
 
@@ -147,7 +147,7 @@ The best-effort policy (spec p. 3–4; plan decision 9; `docs/workstream-e-phase
 | Conflicting claim | `incident/tests/claims.rs` (29 tests, including 60 random interleavings against a stand-in coordinator); `phase2_localhost.rs` | step 9: `rm-loadgen conflict` |
 | Scale/stress | sweeps below | — |
 
-Totals: 339 Rust tests and 88 Python tests (analysis and sweep planning) pass with `cargo test --workspace` and `pytest analysis experiments`. Clippy runs with `-D warnings`.
+Totals: 340 Rust tests and 89 Python tests (analysis and sweep planning), with `cargo test --workspace` and `pytest analysis experiments`; clippy runs with `-D warnings`. One Phase 1 test, `no_false_suspicion_while_planning_saturates_every_core`, oversubscribes the CPU threefold on purpose and fails when another CPU-heavy job shares the machine; it passes on an idle machine.
 
 ## 9. Experimental methodology
 
@@ -242,6 +242,7 @@ To be filled from the sweep: latency, failover and directory agreement with ever
 - **Phase 2 was measured at one or a few incident rates per sweep.** The Phase 1 sweeps cover the rest.
 - **The claim workload's owners poll every 2 s,** so the time to the owner's decision measures that period, not the cloud.
 - **P2P latency** is the receiver's wall clock minus the origin's, measured from the publish, which comes after the commit and the discovery read. In the emulated lab all machines share one host clock. On the real machines it depends on NTP, whose offset is logged.
+- **Peer and node bytes.** Runs with the peer layer also make discovery reads, which count as client requests at the nodes. So the nodes' bytes per client request against the baseline show the direction, not an exact zero. The direct evidence that peer payloads never reach the nodes is in the tests: no node logs a peer event, and the nodes' counters are checked against three real nodes.
 - **"Direct P2P".** Each client process runs one peer listener for its simulated users (plan decision 5), so two users of one process exchange updates in memory. Whether a listener per process counts as direct P2P is one of the questions for the instructor (plan, Section 1.4).
 
 ## 11. Design decisions changed during Phase 2
