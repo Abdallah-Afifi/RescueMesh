@@ -11,6 +11,7 @@
 //!    comes back;
 //! 5. the bytes: what went between the peers, and what went to the cloud.
 
+use crate::ui_event;
 use client::{Middleware, Presence, fresh_incarnation, now_ms};
 use peer::{Delivery, PeerNode, PeerOpts};
 use proto::config::Config;
@@ -19,6 +20,7 @@ use proto::{
     Category, ClientId, Endpoint, Incident, IncidentStatus, PresenceFilter, PresenceInfo, ReqId,
     Role, Severity, ZoneId,
 };
+use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -118,6 +120,10 @@ pub async fn run(args: P2pDemoArgs) -> Result<(), String> {
             pb.listen_addr()
         ),
     );
+    ui_event(
+        json!({"ev": "register", "a": a.to_string(), "b": b.to_string(), "zone": zone.0,
+        "a_addr": pa.listen_addr(), "b_addr": pb.listen_addr()}),
+    );
 
     // 2. Discovery through the cloud (a read can trail a registration by a
     // replication round, DL-019: ask again until B is listed).
@@ -147,11 +153,18 @@ pub async fn run(args: P2pDemoArgs) -> Result<(), String> {
             pb.listen_addr()
         ),
     );
+    ui_event(json!({"ev": "discover", "users": found}));
     let cloud_before = cloud();
     let peer_before = pa.stats().bytes_tx + pb.stats().bytes_tx;
+    let bytes = || {
+        ui_event(json!({"ev": "bytes",
+            "peer": pa.stats().bytes_tx + pb.stats().bytes_tx - peer_before,
+            "cloud": cloud() - cloud_before}));
+    };
 
     // 3. Updates, directly.
     let n = 20u64;
+    ui_event(json!({"ev": "publish", "n": n, "photo_bytes": 2_000}));
     for k in 1..=n {
         pa.publish(
             a,
@@ -169,6 +182,7 @@ pub async fn run(args: P2pDemoArgs) -> Result<(), String> {
             Some(d) if matches!(d.update.payload, Payload::IncidentSummary(_)) => {
                 got += 1;
                 lat.push(d.latency_ms);
+                ui_event(json!({"ev": "deliver", "k": got, "of": n, "latency_ms": d.latency_ms}));
             }
             Some(_) => {}
             None => break,
@@ -185,6 +199,7 @@ pub async fn run(args: P2pDemoArgs) -> Result<(), String> {
     if got < n {
         return Err(format!("B received {got} of {n} incident summaries"));
     }
+    bytes();
     // A resource update too (spec p. 6: "incident/resource updates").
     let offer = proto::ResourceOffer {
         id: ReqId {
@@ -200,6 +215,7 @@ pub async fn run(args: P2pDemoArgs) -> Result<(), String> {
         expires_at_ms: now_ms() + 600_000,
         holds: Vec::new(),
     };
+    ui_event(json!({"ev": "offer", "units": offer.capacity}));
     pa.publish(
         a,
         zone,
@@ -219,12 +235,14 @@ pub async fn run(args: P2pDemoArgs) -> Result<(), String> {
                             r.capacity
                         ),
                     );
+                    ui_event(json!({"ev": "offer_recv"}));
                     break;
                 }
             }
             None => return Err("B did not receive the resource offer within 5 s".into()),
         }
     }
+    ui_event(json!({"ev": "ack"}));
     pb.publish(
         b,
         zone,
@@ -245,6 +263,8 @@ pub async fn run(args: P2pDemoArgs) -> Result<(), String> {
                         t0,
                         &format!("B acknowledges the first one; A receives \"{note}\" from {by}"),
                     );
+                    ui_event(json!({"ev": "ack_recv", "note": note}));
+                    bytes();
                     break;
                 }
             }
@@ -258,6 +278,7 @@ pub async fn run(args: P2pDemoArgs) -> Result<(), String> {
         t0,
         "B's process goes OFFLINE: it sends nothing and drops what arrives",
     );
+    ui_event(json!({"ev": "offline", "who": "B"}));
     pa.publish(
         a,
         zone,
@@ -282,9 +303,11 @@ pub async fn run(args: P2pDemoArgs) -> Result<(), String> {
             cfg.p2p.retention
         ),
     );
+    ui_event(json!({"ev": "held", "held": held, "retention": cfg.p2p.retention}));
     tokio::time::sleep(Duration::from_secs(2)).await;
     pb.set_offline(false);
     say(t0, "B comes back ONLINE and says hello to its peers");
+    ui_event(json!({"ev": "online", "who": "B"}));
     loop {
         match next(&mut rxb, 10).await {
             Some(d) if d.pending => {
@@ -295,6 +318,7 @@ pub async fn run(args: P2pDemoArgs) -> Result<(), String> {
                         d.update.id, d.latency_ms
                     ),
                 );
+                ui_event(json!({"ev": "held_delivered", "latency_ms": d.latency_ms}));
                 break;
             }
             Some(_) => {}
@@ -311,6 +335,8 @@ pub async fn run(args: P2pDemoArgs) -> Result<(), String> {
             cloud() - cloud_before
         ),
     );
+    bytes();
+    ui_event(json!({"ev": "done"}));
     let _ = presence_a.leave().await;
     let _ = presence_b.leave().await;
     pa.shutdown();

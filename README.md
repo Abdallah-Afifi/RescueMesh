@@ -20,9 +20,10 @@ The project is graded on distributed-systems design, measurement and documentati
 | `docs/protocol-v2.md` | The cloud protocol we implement in Phase 1. Start here. |
 | `config/` | Run configuration: `cluster.example.toml` for the six machines, `local.toml` for one machine. |
 | `docs/deployment.md` | Setting up and running the six machines, the demo and the experiments. |
+| `experiments/ui/` | The demo UI: a web page with a tab and buttons per required scenario (`python3 experiments/ui/server.py --local`, then http://127.0.0.1:8088). See its README. |
 | `docs/phase1-plan.md` | Phase 1 requirements, who owns what, interfaces, schedule. |
 | `docs/phase2-plan.md` | Phase 2 requirements, decisions to settle, who owns what, interfaces, schedule. |
-| `docs/phase2/` | Phase 2 report drafts by workstream: `report-directory.md` (C), `report-cloud.md` (A), `report-claims.md` (D). |
+| `docs/phase2/` | The Phase 2 report, `104_phase2_report.pdf` (source `.md`, Word `.docx`, figures and build), and the drafts by workstream it grew from. |
 | `docs/workstream-d-phase2.md` | Claims, leases and conflicts: operations, policy, `Reconciling`, consistency model, measurements (D). |
 | `docs/workstream-b-phase2.md` | Peer transport and bounded dissemination: design, configuration, events, results (B). |
 | `docs/workstream-e-phase2.md` | Offline operation: link states, outbox, reconnection, policy, measurements (E). |
