@@ -1,0 +1,16 @@
+run,sweep,label,seed,node_hours,suspects,false_suspects,false_suspects_per_node_hour,false_suspect_detail,view_removals,wrongful_removals,wrongful_removals_per_node_hour
+integrated-r1000-s1,integrated,r1000,1,0.06728807280916667,2,0,0.0,,1,0,0.0
+integrated-r1000-s2,integrated,r1000,2,0.06712292902416667,2,0,0.0,,1,0,0.0
+integrated-r1000-s3,integrated,r1000,3,0.06966228445416667,2,0,0.0,,1,0,0.0
+integrated-r1000-s4,integrated,r1000,4,0.06776616152416666,2,0,0.0,,1,0,0.0
+integrated-r1000-s5,integrated,r1000,5,0.068877634025,2,0,0.0,,1,0,0.0
+integrated-r200-s1,integrated,r200,1,0.062455793305,2,0,0.0,,1,0,0.0
+integrated-r200-s2,integrated,r200,2,0.06244041226333334,2,0,0.0,,1,0,0.0
+integrated-r200-s3,integrated,r200,3,0.06845136659333333,2,0,0.0,,1,0,0.0
+integrated-r200-s4,integrated,r200,4,0.06753656565666667,2,0,0.0,,1,0,0.0
+integrated-r200-s5,integrated,r200,5,0.06246359590916666,2,0,0.0,,1,0,0.0
+integrated-r500-s1,integrated,r500,1,0.0656170026,2,0,0.0,,1,0,0.0
+integrated-r500-s2,integrated,r500,2,0.0672061081675,2,0,0.0,,1,0,0.0
+integrated-r500-s3,integrated,r500,3,0.06561900985666666,2,0,0.0,,1,0,0.0
+integrated-r500-s4,integrated,r500,4,0.062443852505833335,2,0,0.0,,1,0,0.0
+integrated-r500-s5,integrated,r500,5,0.062447565144999995,2,0,0.0,,1,0,0.0

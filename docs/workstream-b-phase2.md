@@ -118,11 +118,18 @@ The cloud never carries peer payloads:
 
 - **Loopback** (`rm-peer-bench sweep`, `results/summary/p2p/`, DL-088): one machine, up to 64 processes with one user each, direct against gossip at several `f` and `h`, 3 seeds.
   - The offline rows do not measure holding for an offline peer. The bench shortened the timeout to 1 s and its offline windows were shorter than that, so they measured the resend bug fixed in DL-091.
-- **Emulated lab** (`experiments/sweeps/p2p.toml`, `analysis/phase2_p2p.py`; results to come in `results/summary/p2p-lab/`, DL-091): three client machines, 12 or 24 processes with 40 users each, the Phase 1 workload at 200 ops/s, 5 seeds. It compares:
+- **Emulated lab** (`experiments/sweeps/p2p.toml`, `analysis/phase2_p2p.py`; results in `results/summary/p2p-lab/`, DL-091, DL-092): three client machines, 12 or 24 processes with 40 users each, the Phase 1 workload at 200 ops/s, 5 seeds. It compares:
   - direct against gossip (`f`, `h`);
   - a quarter of the processes going offline;
   - a baseline without the peer layer.
   It reports the delivery ratio against the processes that followed the zone, latency, copies and duplicates, hops, pending updates, and peer against cloud bytes.
+
+  Results (report Section 10.2):
+  - **Correct everywhere.** Of about 609,000 updates, none was delivered twice to a process, and none went beyond `h`. Latency was 2 ms at the median and 3–6 ms at p99.
+  - **Direct fan-out** delivered to every follower, at one copy per delivery.
+  - **Gossip.** `f = 3, h = 3` reached 96% of followers with 12 processes and 83% with 24, at about 2 copies per delivery. A zone here is followed by most processes, so gossip's forwards mostly reach processes that already have the update. At these zone sizes, direct fan-out is cheaper as well as complete.
+  - **Offline peers.** Direct fan-out delivered all 64,499 held updates, a median of 6.1 s after publishing. Gossip delivered all but 456 of 91,993; those were dropped, oldest first, at `R = 32`.
+  - **The nodes' received bytes** rose only from 174 to 185 KB/s with the peer layer (the discovery reads), while up to 1.5 MB/s went between the peers.
 
 ## Tests
 

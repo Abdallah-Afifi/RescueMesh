@@ -58,23 +58,23 @@ Each node can report a 64-bit FNV-1a hash of its whole directory: every record, 
 
 Filled in from `results/summary/presence/` (sweep `experiments/sweeps/presence.toml`, analysis `analysis/presence.py`).
 
-Sweep `experiments/sweeps/presence.toml` in the emulated lab, 5 seeds; analysis `analysis/presence.py` (summary `results/summary/presence/presence.md`, figure `presence-latency.png`) and `analysis/analyze.py` for failover (`results/summary/presence-phase1/`). Full table and reasoning: DL-086.
+Sweep `experiments/sweeps/presence.toml` in the emulated lab, 5 seeds, the final runs on the merged code (DL-092); analysis `analysis/presence.py` (summary `results/summary/presence/presence.md`, figure `presence-latency.png`) and `analysis/analyze.py` for failover (`results/summary/presence-phase1/`). Full table and reasoning: DL-086.
 
 **What presence costs the cloud.** Presence ran on top of the Phase 1 incident mix at a fixed 400 ops/s. With 0 to 6,000 users registered, refreshing every 10 s, it added up to 648 committed writes a second, 1,027 log entries a second in all.
-- **Incident latency did not rise.** Its median stayed at 12–13 ms, and its p99 fell from 31.9 to 25.3 ms.
-- **Presence writes take 11 ms** at the median and 23 ms at p99, like any other write on the commit path.
+- **Incident latency did not rise.** Its median stayed at 12.3–13.3 ms, and its p99 fell from 31.4 to 25.6 ms.
+- **Presence writes take 11 ms** at the median and 22–23 ms at p99, like any other write on the commit path.
 - **Decision 1 stands:** sending presence through the log costs nothing measurable at these loads, so the batching fallback was not built.
 
-**Convergence and agreement.** A committed presence entry is applied by the last of the three nodes a median of about 3 ms after the first, and 7–10 ms at p99. Over 474,000 entries, every one was applied by all three nodes with the same outcome. Discovery queries answered by a node take 3.1 ms at the median and 4.0 ms at p99.
+**Convergence and agreement.** A committed presence entry is applied by the last of the three nodes a median of about 3 ms after the first, and 7–10 ms at p99. Over 474,000 entries, every one was applied by all three nodes with the same outcome. Discovery queries answered by a node take 3.1 ms at the median and 3.9–4.0 ms at p99.
 
 **Under failure.** With the coordinator silenced for 10 s during presence churn:
-- 16,125 presence writes were committed while it was silent;
-- failover took 0.5 s, the same as in Phase 1 (0.5–0.67 s);
-- the woken node caught up 7,184 entries in 0.33 s and then agreed with the others on every entry;
+- 16,128 presence writes were committed while it was silent;
+- failover took 0.7 s (± 0.3 over the seeds), close to Phase 1's 0.5–0.67 s;
+- the woken node caught up about 7,100 entries in 0.25 s and then agreed with the others on every entry;
 - the sweep had no false suspicions.
 
 **Limits.**
-- The log is kept in memory, so node memory grows by about 43–58 MB a minute at these rates. A single run of the cluster is therefore bounded to tens of minutes; long-lived operation would need log compaction.
+- The log is kept in memory, so node memory grows by about 48–69 MB a minute at these rates. A single run of the cluster is therefore bounded to tens of minutes; long-lived operation would need log compaction.
 - Discovery answers come from one node's applied state and may miss a write committed in the last replication round. The end-to-end test observed this right after a burst of registrations.
 - One incident rate (400 ops/s) was combined with presence; the Phase 1 sweeps cover the other rates without it.
 

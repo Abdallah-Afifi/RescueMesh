@@ -1,0 +1,702 @@
+
+==================================================================
+  Preflight
+==================================================================
+Same commit, binaries built from it, clocks, ports, on every host.
+preflight on 6 host(s)
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!! WARNING: [cloud1] CHRONY IS NOT INSTALLED (timesyncd synchronized: unknown); cross-machine timelines may be off
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!! WARNING: [cloud2] CHRONY IS NOT INSTALLED (timesyncd synchronized: unknown); cross-machine timelines may be off
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!! WARNING: [cloud3] CHRONY IS NOT INSTALLED (timesyncd synchronized: unknown); cross-machine timelines may be off
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!! WARNING: [client1] CHRONY IS NOT INSTALLED (timesyncd synchronized: unknown); cross-machine timelines may be off
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!! WARNING: [client2] CHRONY IS NOT INSTALLED (timesyncd synchronized: unknown); cross-machine timelines may be off
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!! WARNING: [client3] CHRONY IS NOT INSTALLED (timesyncd synchronized: unknown); cross-machine timelines may be off
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+  cloud1: 019682dcc2e5 Linux 7.0.12-linuxkit aarch64, chrony NOT synced
+  cloud2: 019682dcc2e5 Linux 7.0.12-linuxkit aarch64, chrony NOT synced
+  cloud3: 019682dcc2e5 Linux 7.0.12-linuxkit aarch64, chrony NOT synced
+  client1: 019682dcc2e5 Linux 7.0.12-linuxkit aarch64, chrony NOT synced
+  client2: 019682dcc2e5 Linux 7.0.12-linuxkit aarch64, chrony NOT synced
+  client3: 019682dcc2e5 Linux 7.0.12-linuxkit aarch64, chrony NOT synced
+
+==================================================================
+  Starting the cloud
+==================================================================
+Three cloud nodes, one process each.
+cluster ready: view 2, coordinator 1
+{"node": 1, "role": "Coordinator", "status": "Active", "silenced": false, "epoch": 1, "coordinator": 1, "view": 2, "active": [1, 2, 3], "commit": 2, "applied": 2, "executing": 0, "plans": 0, "claims": 0, "queue_len": 0, "cpu_permille": 0, "load_knob": {"threads": 0, "duty_permille": 0}, "incarnation": 239795142, "suspected": [], "unacked": {"2": 0, "3": 0}}
+{"node": 2, "role": "Follower", "status": "Active", "silenced": false, "epoch": 1, "coordinator": 1, "view": 2, "active": [1, 2, 3], "commit": 2, "applied": 2, "executing": 0, "plans": 0, "claims": 0, "queue_len": 0, "cpu_permille": 11, "load_knob": {"threads": 0, "duty_permille": 0}, "incarnation": 1664902010, "suspected": [], "unacked": {"1": 0, "3": 0}}
+{"node": 3, "role": "Follower", "status": "Active", "silenced": false, "epoch": 1, "coordinator": 1, "view": 2, "active": [1, 2, 3], "commit": 2, "applied": 2, "executing": 0, "plans": 0, "claims": 0, "queue_len": 0, "cpu_permille": 0, "load_knob": {"threads": 0, "duty_permille": 0}, "incarnation": 3443258383, "suspected": [], "unacked": {"1": 0, "2": 0}}
+
+==================================================================
+  1. Normal cloud operation
+==================================================================
+Every request is sent to all three nodes, and the nodes elect its executor
+from their current load scores (MWBE): each request is a separate election.
+Below, once a second: how many plans each node executed, its share, its
+machine's CPU and its planning queue. The split moves from second to second
+because each request is elected on the scores of that moment.
+load: 150 requests/s in total from 3 client machine(s) until the demo stops it
+t+   1s  coordinator 1  view 2 [1, 2, 3]
+   n1    47/s  27% ########                       machine cpu   2.2% queue   0 COORD
+   n2    67/s  39% ############                   machine cpu   2.2% queue   0 
+   n3    59/s  34% ##########                     machine cpu   1.1% queue   0 
+t+   2s  coordinator 1  view 2 [1, 2, 3]
+   n1    47/s  32% ##########                     machine cpu   3.3% queue   0 COORD
+   n2    48/s  33% ##########                     machine cpu   2.2% queue   0 
+   n3    51/s  35% ##########                     machine cpu   2.2% queue   0 
+t+   3s  coordinator 1  view 2 [1, 2, 3]
+   n1    40/s  27% ########                       machine cpu   2.2% queue   0 COORD
+   n2    60/s  40% ############                   machine cpu   2.2% queue   0 
+   n3    48/s  32% ##########                     machine cpu   2.2% queue   0 
+t+   4s  coordinator 1  view 2 [1, 2, 3]
+   n1    48/s  31% #########                      machine cpu   3.3% queue   0 COORD
+   n2    56/s  36% ###########                    machine cpu   2.2% queue   0 
+   n3    51/s  33% ##########                     machine cpu   2.2% queue   0 
+t+   5s  coordinator 1  view 2 [1, 2, 3]
+   n1    41/s  30% #########                      machine cpu   2.2% queue   0 COORD
+   n2    49/s  35% ###########                    machine cpu   2.2% queue   0 
+   n3    49/s  35% ###########                    machine cpu   2.2% queue   0 
+t+   6s  coordinator 1  view 2 [1, 2, 3]
+   n1    41/s  31% #########                      machine cpu   3.3% queue   0 COORD
+   n2    43/s  32% ##########                     machine cpu   2.2% queue   0 
+   n3    49/s  37% ###########                    machine cpu   3.3% queue   0 
+t+   7s  coordinator 1  view 2 [1, 2, 3]
+   n1    44/s  30% #########                      machine cpu   3.3% queue   0 COORD
+   n2    56/s  38% ###########                    machine cpu   2.2% queue   0 
+   n3    49/s  33% ##########                     machine cpu   3.3% queue   0 
+t+   8s  coordinator 1  view 2 [1, 2, 3]
+   n1    49/s  39% ############                   machine cpu   2.2% queue   0 COORD
+   n2    36/s  29% #########                      machine cpu   2.2% queue   0 
+   n3    40/s  32% ##########                     machine cpu   2.2% queue   0 
+
+>> now a burst: +600 requests/s for 10 s, 750 requests/s in total.
+   Queues and CPU rise on whichever node is elected most, its score rises, and
+   the next requests go elsewhere. At this scale the cloud still has spare
+   capacity, so the split stays near even: step 2 shows a real imbalance.
+extra load (burst): +600 requests/s from 3 client machine(s) for 10 s
+t+   1s  coordinator 1  view 2 [1, 2, 3]
+   n1   266/s  32% ##########                     machine cpu   3.3% queue   0 COORD
+   n2   280/s  34% ##########                     machine cpu   3.3% queue   1 
+   n3   280/s  34% ##########                     machine cpu   3.3% queue   0 
+t+   2s  coordinator 1  view 2 [1, 2, 3]
+   n1   252/s  28% ########                       machine cpu   4.4% queue   0 COORD
+   n2   338/s  38% ###########                    machine cpu   4.4% queue   0 
+   n3   301/s  34% ##########                     machine cpu   3.3% queue   0 
+t+   3s  coordinator 1  view 2 [1, 2, 3]
+   n1   278/s  30% #########                      machine cpu   4.4% queue   0 COORD
+   n2   320/s  34% ##########                     machine cpu   3.3% queue   0 
+   n3   337/s  36% ###########                    machine cpu   3.3% queue   0 
+t+   4s  coordinator 1  view 2 [1, 2, 3]
+   n1   274/s  32% #########                      machine cpu   3.3% queue   0 COORD
+   n2   286/s  33% ##########                     machine cpu   4.4% queue   0 
+   n3   306/s  35% ###########                    machine cpu   3.3% queue   0 
+t+   5s  coordinator 1  view 2 [1, 2, 3]
+   n1   250/s  30% #########                      machine cpu   4.4% queue   0 COORD
+   n2   286/s  35% ##########                     machine cpu   2.2% queue   0 
+   n3   289/s  35% ##########                     machine cpu   3.3% queue   0 
+t+   6s  coordinator 1  view 2 [1, 2, 3]
+   n1   290/s  33% ##########                     machine cpu   5.5% queue   0 COORD
+   n2   307/s  35% ##########                     machine cpu   3.3% queue   0 
+   n3   284/s  32% ##########                     machine cpu   4.4% queue   0 
+t+   7s  coordinator 1  view 2 [1, 2, 3]
+   n1   251/s  29% #########                      machine cpu   4.4% queue   0 COORD
+   n2   303/s  35% ##########                     machine cpu   2.2% queue   0 
+   n3   315/s  36% ###########                    machine cpu   4.4% queue   0 
+t+   8s  coordinator 1  view 2 [1, 2, 3]
+   n1   257/s  30% #########                      machine cpu   3.3% queue   0 COORD
+   n2   293/s  34% ##########                     machine cpu   3.3% queue   0 
+   n3   311/s  36% ###########                    machine cpu   2.2% queue   0 
+t+   9s  coordinator 1  view 2 [1, 2, 3]
+   n1   259/s  29% #########                      machine cpu   3.3% queue   0 COORD
+   n2   331/s  37% ###########                    machine cpu   3.3% queue   0 
+   n3   300/s  34% ##########                     machine cpu   3.3% queue   0 
+t+  10s  coordinator 1  view 2 [1, 2, 3]
+   n1    54/s  29% #########                      machine cpu   3.3% queue   0 COORD
+   n2    55/s  30% #########                      machine cpu   3.3% queue   0 
+   n3    76/s  41% ############                   machine cpu   2.2% queue   0 
+t+  11s  coordinator 1  view 2 [1, 2, 3]
+   n1    42/s  30% #########                      machine cpu   2.2% queue   0 COORD
+   n2    55/s  39% ############                   machine cpu   2.2% queue   0 
+   n3    45/s  32% ##########                     machine cpu   2.2% queue   0 
+t+  12s  coordinator 1  view 2 [1, 2, 3]
+   n1    47/s  34% ##########                     machine cpu   3.3% queue   0 COORD
+   n2    47/s  34% ##########                     machine cpu   3.3% queue   0 
+   n3    45/s  32% ##########                     machine cpu   2.2% queue   0 
+t+  13s  coordinator 1  view 2 [1, 2, 3]
+   n1    50/s  30% #########                      machine cpu   4.4% queue   0 COORD
+   n2    61/s  36% ###########                    machine cpu   2.2% queue   0 
+   n3    56/s  34% ##########                     machine cpu   2.2% queue   0 
+t+  14s  coordinator 1  view 2 [1, 2, 3]
+   n1    54/s  34% ##########                     machine cpu   3.3% queue   0 COORD
+   n2    57/s  36% ###########                    machine cpu   2.2% queue   0 
+   n3    47/s  30% #########                      machine cpu   2.2% queue   0 
+
+>> the burst is over: back to 150 requests/s
+
+==================================================================
+  2. Load imbalance
+==================================================================
+An artificial CPU burner starts inside node 2 (3 threads).
+Its load score rises, so the election should send it less work.
+ok: n2 burning 2 threads at 900 permille until stopped
+t+   1s  coordinator 1  view 2 [1, 2, 3]
+   n1    68/s  50% ###############                machine cpu   1.1% queue   0 COORD
+   n2     4/s   3% #                              machine cpu  58.8% queue   0 KNOB 2t <-
+   n3    64/s  47% ##############                 machine cpu   0.0% queue   0 
+t+   2s  coordinator 1  view 2 [1, 2, 3]
+   n1    71/s  49% ###############                machine cpu   1.1% queue   0 COORD
+   n2     0/s   0%                                machine cpu  60.0% queue   0 KNOB 2t <-
+   n3    73/s  51% ###############                machine cpu   0.0% queue   0 
+t+   3s  coordinator 1  view 2 [1, 2, 3]
+   n1    76/s  50% ###############                machine cpu   1.1% queue   0 COORD
+   n2     0/s   0%                                machine cpu  59.8% queue   0 KNOB 2t <-
+   n3    76/s  50% ###############                machine cpu   1.1% queue   0 
+t+   4s  coordinator 1  view 2 [1, 2, 3]
+   n1    66/s  47% ##############                 machine cpu   2.2% queue   0 COORD
+   n2     0/s   0%                                machine cpu  59.8% queue   0 KNOB 2t <-
+   n3    76/s  53% ################               machine cpu   2.2% queue   0 
+t+   5s  coordinator 1  view 2 [1, 2, 3]
+   n1    80/s  52% ###############                machine cpu   1.1% queue   0 COORD
+   n2     0/s   0%                                machine cpu  60.0% queue   0 KNOB 2t <-
+   n3    75/s  48% ###############                machine cpu   1.1% queue   0 
+t+   6s  coordinator 1  view 2 [1, 2, 3]
+   n1    79/s  48% ##############                 machine cpu   1.1% queue   0 COORD
+   n2     0/s   0%                                machine cpu  59.0% queue   0 KNOB 2t <-
+   n3    86/s  52% ################               machine cpu   0.0% queue   0 
+t+   7s  coordinator 1  view 2 [1, 2, 3]
+   n1    86/s  49% ###############                machine cpu   1.1% queue   0 COORD
+   n2     0/s   0%                                machine cpu  59.8% queue   0 KNOB 2t <-
+   n3    88/s  51% ###############                machine cpu   1.1% queue   0 
+t+   8s  coordinator 1  view 2 [1, 2, 3]
+   n1    61/s  44% #############                  machine cpu   0.0% queue   0 COORD
+   n2     0/s   0%                                machine cpu  58.8% queue   0 KNOB 2t <-
+   n3    77/s  56% #################              machine cpu   2.2% queue   0 
+t+   9s  coordinator 1  view 2 [1, 2, 3]
+   n1    81/s  49% ###############                machine cpu   2.2% queue   0 COORD
+   n2     0/s   0%                                machine cpu  58.8% queue   0 KNOB 2t <-
+   n3    86/s  51% ###############                machine cpu   1.1% queue   0 
+t+  10s  coordinator 1  view 2 [1, 2, 3]
+   n1    81/s  53% ################               machine cpu   2.2% queue   0 COORD
+   n2     0/s   0%                                machine cpu  58.6% queue   0 KNOB 2t <-
+   n3    73/s  47% ##############                 machine cpu   0.0% queue   0 
+t+  11s  coordinator 1  view 2 [1, 2, 3]
+   n1    71/s  49% ###############                machine cpu   0.0% queue   0 COORD
+   n2     0/s   0%                                machine cpu  59.8% queue   0 KNOB 2t <-
+   n3    72/s  51% ###############                machine cpu   1.1% queue   0 
+t+  12s  coordinator 1  view 2 [1, 2, 3]
+   n1    73/s  52% ################               machine cpu   0.0% queue   0 COORD
+   n2     0/s   0%                                machine cpu  58.8% queue   0 KNOB 2t <-
+   n3    67/s  48% ##############                 machine cpu   1.1% queue   0 
+t+  13s  coordinator 1  view 2 [1, 2, 3]
+   n1    81/s  53% ################               machine cpu   1.1% queue   0 COORD
+   n2     0/s   0%                                machine cpu  58.8% queue   0 KNOB 2t <-
+   n3    72/s  47% ##############                 machine cpu   1.1% queue   0 
+t+  14s  coordinator 1  view 2 [1, 2, 3]
+   n1    79/s  52% ################               machine cpu   1.1% queue   0 COORD
+   n2     0/s   0%                                machine cpu  59.0% queue   0 KNOB 2t <-
+   n3    73/s  48% ##############                 machine cpu   2.2% queue   0 
+t+  15s  coordinator 1  view 2 [1, 2, 3]
+   n1    69/s  49% ###############                machine cpu   1.1% queue   0 COORD
+   n2     0/s   0%                                machine cpu  60.0% queue   0 KNOB 2t <-
+   n3    72/s  51% ###############                machine cpu   2.2% queue   0 
+
+>> turning the burner off: node 2 should get its share back
+ok: n2 load knob off
+t+   1s  coordinator 1  view 2 [1, 2, 3]
+   n1    51/s  35% ##########                     machine cpu   3.3% queue   0 COORD
+   n2    32/s  22% #######                        machine cpu   2.2% queue   0 <-
+   n3    64/s  43% #############                  machine cpu   1.1% queue   0 
+t+   2s  coordinator 1  view 2 [1, 2, 3]
+   n1    48/s  31% #########                      machine cpu   2.2% queue   0 COORD
+   n2    52/s  33% ##########                     machine cpu   1.1% queue   0 <-
+   n3    56/s  36% ###########                    machine cpu   2.2% queue   0 
+t+   3s  coordinator 1  view 2 [1, 2, 3]
+   n1    63/s  37% ###########                    machine cpu   2.2% queue   0 COORD
+   n2    54/s  31% #########                      machine cpu   1.1% queue   0 <-
+   n3    55/s  32% ##########                     machine cpu   3.3% queue   0 
+t+   4s  coordinator 1  view 2 [1, 2, 3]
+   n1    54/s  32% ##########                     machine cpu   2.2% queue   0 COORD
+   n2    58/s  35% ##########                     machine cpu   3.3% queue   0 <-
+   n3    55/s  33% ##########                     machine cpu   2.2% queue   0 
+t+   5s  coordinator 1  view 2 [1, 2, 3]
+   n1    47/s  31% #########                      machine cpu   3.3% queue   0 COORD
+   n2    51/s  33% ##########                     machine cpu   2.2% queue   0 <-
+   n3    56/s  36% ###########                    machine cpu   2.2% queue   1 
+t+   6s  coordinator 1  view 2 [1, 2, 3]
+   n1    38/s  25% ########                       machine cpu   3.3% queue   0 COORD
+   n2    57/s  38% ###########                    machine cpu   2.2% queue   0 <-
+   n3    56/s  37% ###########                    machine cpu   2.2% queue   0 
+t+   7s  coordinator 1  view 2 [1, 2, 3]
+   n1    56/s  38% ###########                    machine cpu   3.3% queue   0 COORD
+   n2    49/s  33% ##########                     machine cpu   2.2% queue   0 <-
+   n3    44/s  30% #########                      machine cpu   3.3% queue   0 
+t+   8s  coordinator 1  view 2 [1, 2, 3]
+   n1    58/s  35% ##########                     machine cpu   2.2% queue   1 COORD
+   n2    61/s  36% ###########                    machine cpu   2.2% queue   0 <-
+   n3    48/s  29% #########                      machine cpu   2.2% queue   0 
+
+==================================================================
+  3. Server failure
+==================================================================
+Silencing the coordinator (node 1) for 15 s during the load: it ignores all traffic
+but keeps running. The other two detect it, remove it from the view and
+elect a new coordinator; keep serving.
+ok: n1 asked to silence Coordinator for 15000 ms
+
+>> node 1 is silenced
+t+   1s  coordinator 3  view 3 [2, 3]
+   n1     0/s   0%                                machine cpu   1.1% queue   0 SILENCED <-
+   n2    81/s  53% ################               machine cpu   3.3% queue   0 
+   n3    72/s  47% ##############                 machine cpu   3.3% queue   0 COORD
+t+   2s  coordinator 3  view 3 [2, 3]
+   n1     0/s   0%                                machine cpu   1.1% queue   0 SILENCED <-
+   n2    68/s  55% #################              machine cpu   2.2% queue   0 
+   n3    56/s  45% #############                  machine cpu   2.2% queue   0 COORD
+t+   3s  coordinator 3  view 3 [2, 3]
+   n1     0/s   0%                                machine cpu   0.0% queue   0 SILENCED <-
+   n2    83/s  50% ###############                machine cpu   2.2% queue   0 
+   n3    84/s  50% ###############                machine cpu   2.2% queue   1 COORD
+t+   4s  coordinator 3  view 3 [2, 3]
+   n1     0/s   0%                                machine cpu   1.1% queue   0 SILENCED <-
+   n2    77/s  53% ################               machine cpu   3.3% queue   0 
+   n3    68/s  47% ##############                 machine cpu   3.3% queue   0 COORD
+t+   5s  coordinator 3  view 3 [2, 3]
+   n1     0/s   0%                                machine cpu   1.1% queue   0 SILENCED <-
+   n2    69/s  48% ##############                 machine cpu   2.2% queue   0 
+   n3    75/s  52% ################               machine cpu   3.3% queue   0 COORD
+t+   6s  coordinator 3  view 3 [2, 3]
+   n1     0/s   0%                                machine cpu   0.0% queue   0 SILENCED <-
+   n2    93/s  54% ################               machine cpu   2.2% queue   1 
+   n3    80/s  46% ##############                 machine cpu   2.2% queue   0 COORD
+
+>> service continues with two nodes; the new coordinator and view:
+{"node": 1, "role": "Coordinator", "status": "Active", "silenced": true, "epoch": 1, "coordinator": 1, "view": 2, "active": [1, 2, 3], "commit": 13567, "applied": 13567, "executing": 0, "plans": 5206, "claims": 5046, "queue_len": 0, "cpu_permille": 0, "load_knob": {"threads": 0, "duty_permille": 0}, "incarnation": 239795142, "suspected": [], "unacked": {"2": 0, "3": 2}}
+{"node": 2, "role": "Follower", "status": "Active", "silenced": false, "epoch": 2, "coordinator": 3, "view": 3, "active": [2, 3], "commit": 14446, "applied": 14446, "executing": 1, "plans": 5014, "claims": 4500, "queue_len": 0, "cpu_permille": 22, "load_knob": {"threads": 0, "duty_permille": 0}, "incarnation": 1664902010, "suspected": [1], "unacked": {"1": 480, "3": 2}}
+{"node": 3, "role": "Coordinator", "status": "Active", "silenced": false, "epoch": 2, "coordinator": 3, "view": 3, "active": [2, 3], "commit": 14448, "applied": 14448, "executing": 0, "plans": 6110, "claims": 5573, "queue_len": 0, "cpu_permille": 22, "load_knob": {"threads": 0, "duty_permille": 0}, "incarnation": 3443258383, "suspected": [1], "unacked": {"1": 611, "2": 1}}
+
+==================================================================
+  4. Server recovery
+==================================================================
+When the silence ends, node 1 rejoins as SYNCING, catches up from the
+coordinator, becomes ACTIVE in a new view, and only then takes work again.
+(Watched every 0.1 s since the silence began.)
+t+   1s  coordinator 3  view 4 [1, 2, 3]
+   n1    52/s  36% ###########                    machine cpu   3.3% queue   0 <-
+   n2    46/s  32% ##########                     machine cpu   3.3% queue   0 
+   n3    45/s  32% #########                      machine cpu   4.4% queue   0 COORD
+t+   2s  coordinator 3  view 4 [1, 2, 3]
+   n1    52/s  34% ##########                     machine cpu   4.4% queue   0 <-
+   n2    54/s  35% ###########                    machine cpu   2.2% queue   0 
+   n3    47/s  31% #########                      machine cpu   3.3% queue   0 COORD
+t+   3s  coordinator 3  view 4 [1, 2, 3]
+   n1    53/s  37% ###########                    machine cpu   2.2% queue   0 <-
+   n2    46/s  32% ##########                     machine cpu   3.3% queue   0 
+   n3    44/s  31% #########                      machine cpu   3.3% queue   0 COORD
+t+   4s  coordinator 3  view 4 [1, 2, 3]
+   n1    36/s  29% #########                      machine cpu   2.2% queue   0 <-
+   n2    45/s  36% ###########                    machine cpu   1.1% queue   0 
+   n3    43/s  35% ##########                     machine cpu   3.3% queue   0 COORD
+t+   5s  coordinator 3  view 4 [1, 2, 3]
+   n1    46/s  28% ########                       machine cpu   2.2% queue   0 <-
+   n2    59/s  36% ###########                    machine cpu   2.2% queue   0 
+   n3    60/s  36% ###########                    machine cpu   3.3% queue   0 COORD
+t+   6s  coordinator 3  view 4 [1, 2, 3]
+   n1    52/s  34% ##########                     machine cpu   3.3% queue   0 <-
+   n2    48/s  32% #########                      machine cpu   2.2% queue   0 
+   n3    52/s  34% ##########                     machine cpu   3.3% queue   0 COORD
+
+==================================================================
+  5. Automatic fault injection
+==================================================================
+The cloud now injects failures by itself ([inject] enabled = true): every
+20-25 s the coordinator picks a victim from hash(seed, k) and silences it for
+4-8 s. Restarting the cluster with that configuration.
+cluster ready: view 2, coordinator 1
+load: 150 requests/s in total from 3 client machine(s) until the demo stops it
+t+   1s  coordinator 1  view 2 [1, 2, 3]
+   n1    49/s  28% #########                      machine cpu   2.2% queue   0 COORD
+   n2    64/s  38% ###########                    machine cpu   1.1% queue   0 
+   n3    59/s  34% ##########                     machine cpu   2.2% queue   0 
+t+   2s  coordinator 1  view 2 [1, 2, 3]
+   n1    44/s  30% #########                      machine cpu   3.3% queue   0 COORD
+   n2    51/s  35% ##########                     machine cpu   2.2% queue   0 
+   n3    52/s  35% ###########                    machine cpu   2.2% queue   0 
+t+   3s  coordinator 1  view 2 [1, 2, 3]
+   n1    41/s  28% #########                      machine cpu   3.3% queue   0 COORD
+   n2    54/s  37% ###########                    machine cpu   1.1% queue   0 
+   n3    50/s  34% ##########                     machine cpu   2.2% queue   0 
+t+   4s  coordinator 1  view 2 [1, 2, 3]
+   n1    47/s  30% #########                      machine cpu   3.3% queue   0 COORD
+   n2    52/s  34% ##########                     machine cpu   2.2% queue   0 
+   n3    56/s  36% ###########                    machine cpu   2.2% queue   0 
+t+   5s  coordinator 1  view 2 [1, 2, 3]
+   n1    40/s  29% #########                      machine cpu   2.2% queue   0 COORD
+   n2    46/s  33% ##########                     machine cpu   1.1% queue   0 
+   n3    53/s  38% ###########                    machine cpu   1.1% queue   0 
+t+   6s  coordinator 1  view 2 [1, 2, 3]
+   n1    49/s  36% ###########                    machine cpu   2.2% queue   0 COORD
+   n2    41/s  31% #########                      machine cpu   2.2% queue   0 
+   n3    44/s  33% ##########                     machine cpu   2.2% queue   0 
+t+   7s  coordinator 1  view 2 [1, 2, 3]
+   n1    44/s  29% #########                      machine cpu   3.3% queue   1 COORD
+   n2    54/s  35% ###########                    machine cpu   2.2% queue   0 
+   n3    56/s  36% ###########                    machine cpu   2.2% queue   0 
+t+   8s  coordinator 1  view 2 [1, 2, 3]
+   n1    32/s  26% ########                       machine cpu   2.2% queue   0 COORD
+   n2    51/s  41% ############                   machine cpu   1.1% queue   0 
+   n3    42/s  34% ##########                     machine cpu   1.1% queue   0 
+t+   9s  coordinator 1  view 2 [1, 2, 3]
+   n1    42/s  30% #########                      machine cpu   2.2% queue   0 COORD
+   n2    49/s  35% ###########                    machine cpu   1.1% queue   0 
+   n3    48/s  35% ##########                     machine cpu   3.3% queue   0 
+t+  10s  coordinator 1  view 2 [1, 2, 3]
+   n1    49/s  32% ##########                     machine cpu   2.2% queue   0 COORD
+   n2    43/s  29% #########                      machine cpu   2.2% queue   0 
+   n3    59/s  39% ############                   machine cpu   2.2% queue   0 
+t+  11s  coordinator 1  view 2 [1, 2, 3]
+   n1    47/s  31% #########                      machine cpu   3.3% queue   0 COORD
+   n2    53/s  35% ##########                     machine cpu   1.1% queue   0 
+   n3    52/s  34% ##########                     machine cpu   1.1% queue   0 
+t+  12s  coordinator 1  view 2 [1, 2, 3]
+   n1    53/s  31% #########                      machine cpu   2.2% queue   0 COORD
+   n2    59/s  35% ##########                     machine cpu   1.1% queue   0 
+   n3    58/s  34% ##########                     machine cpu   1.1% queue   0 
+t+  13s  coordinator 1  view 2 [1, 2, 3]
+   n1    54/s  35% ##########                     machine cpu   3.3% queue   0 COORD
+   n2    53/s  34% ##########                     machine cpu   3.3% queue   0 
+   n3    49/s  31% #########                      machine cpu   2.2% queue   0 
+t+  14s  coordinator 1  view 2 [1, 2, 3]
+   n1    47/s  31% #########                      machine cpu   2.2% queue   0 COORD
+   n2    57/s  38% ###########                    machine cpu   2.2% queue   0 
+   n3    47/s  31% #########                      machine cpu   1.1% queue   0 
+t+  15s  coordinator 1  view 2 [1, 2, 3]
+   n1    52/s  35% ###########                    machine cpu   2.2% queue   0 COORD
+   n2    44/s  30% #########                      machine cpu   3.3% queue   0 
+   n3    52/s  35% ###########                    machine cpu   2.2% queue   0 
+t+  16s  coordinator 1  view 2 [1, 2, 3]
+   n1    56/s  36% ###########                    machine cpu   2.2% queue   0 COORD
+   n2    58/s  37% ###########                    machine cpu   2.2% queue   0 
+   n3    43/s  28% ########                       machine cpu   2.2% queue   0 
+t+  17s  coordinator 1  view 2 [1, 2, 3]
+   n1    50/s  29% #########                      machine cpu   1.1% queue   0 COORD
+   n2    61/s  35% ###########                    machine cpu   2.2% queue   0 
+   n3    62/s  36% ###########                    machine cpu   1.1% queue   0 
+t+  18s  coordinator 1  view 2 [1, 2, 3]
+   n1    47/s  35% ##########                     machine cpu   2.2% queue   0 COORD
+   n2    41/s  30% #########                      machine cpu   2.2% queue   0 
+   n3    47/s  35% ##########                     machine cpu   2.2% queue   0 
+t+  19s  coordinator 3  view 3 [2, 3]
+   n1     0/s   0%                                machine cpu   2.2% queue   0 SILENCED
+   n2    88/s  53% ################               machine cpu   4.4% queue   0 
+   n3    79/s  47% ##############                 machine cpu   3.3% queue   0 COORD
+t+  20s  coordinator 3  view 3 [2, 3]
+   n1     0/s   0%                                machine cpu   2.2% queue   0 SILENCED
+   n2    65/s  50% ###############                machine cpu   1.1% queue   0 
+   n3    64/s  50% ###############                machine cpu   1.1% queue   1 COORD
+t+  21s  coordinator 3  view 3 [2, 3]
+   n1     0/s   0%                                machine cpu   1.1% queue   0 SILENCED
+   n2    68/s  50% ###############                machine cpu   2.2% queue   0 
+   n3    69/s  50% ###############                machine cpu   2.2% queue   0 COORD
+t+  22s  coordinator 3  view 3 [2, 3]
+   n1     0/s   0%                                machine cpu   0.0% queue   0 SILENCED
+   n2    69/s  51% ###############                machine cpu   3.3% queue   0 
+   n3    67/s  49% ###############                machine cpu   2.2% queue   0 COORD
+t+  23s  coordinator 3  view 4 [1, 2, 3]
+   n1    24/s  18% #####                          machine cpu   2.2% queue   0 
+   n2    51/s  38% ###########                    machine cpu   2.2% queue   0 
+   n3    59/s  44% #############                  machine cpu   2.2% queue   0 COORD
+t+  25s  coordinator 3  view 4 [1, 2, 3]
+   n1    55/s  36% ###########                    machine cpu   2.2% queue   0 
+   n2    51/s  33% ##########                     machine cpu   2.2% queue   0 
+   n3    48/s  31% #########                      machine cpu   2.2% queue   0 COORD
+t+  26s  coordinator 3  view 4 [1, 2, 3]
+   n1    48/s  28% ########                       machine cpu   2.2% queue   0 
+   n2    64/s  38% ###########                    machine cpu   3.3% queue   0 
+   n3    58/s  34% ##########                     machine cpu   3.3% queue   0 COORD
+t+  27s  coordinator 3  view 4 [1, 2, 3]
+   n1    56/s  36% ###########                    machine cpu   3.3% queue   0 
+   n2    47/s  30% #########                      machine cpu   2.2% queue   0 
+   n3    54/s  34% ##########                     machine cpu   3.3% queue   0 COORD
+t+  28s  coordinator 3  view 4 [1, 2, 3]
+   n1    59/s  39% ############                   machine cpu   1.1% queue   1 
+   n2    41/s  27% ########                       machine cpu   2.2% queue   0 
+   n3    51/s  34% ##########                     machine cpu   3.3% queue   1 COORD
+t+  29s  coordinator 3  view 4 [1, 2, 3]
+   n1    47/s  34% ##########                     machine cpu   3.3% queue   0 
+   n2    42/s  31% #########                      machine cpu   1.1% queue   0 
+   n3    48/s  35% ###########                    machine cpu   2.2% queue   0 COORD
+t+  30s  coordinator 3  view 4 [1, 2, 3]
+   n1    49/s  36% ###########                    machine cpu   2.2% queue   0 
+   n2    49/s  36% ###########                    machine cpu   2.2% queue   0 
+   n3    36/s  27% ########                       machine cpu   3.3% queue   0 COORD
+t+  31s  coordinator 3  view 4 [1, 2, 3]
+   n1    61/s  35% ###########                    machine cpu   2.2% queue   0 
+   n2    59/s  34% ##########                     machine cpu   2.2% queue   0 
+   n3    53/s  31% #########                      machine cpu   3.3% queue   0 COORD
+t+  32s  coordinator 3  view 4 [1, 2, 3]
+   n1    50/s  38% ############                   machine cpu   2.2% queue   0 
+   n2    42/s  32% ##########                     machine cpu   1.1% queue   0 
+   n3    38/s  29% #########                      machine cpu   2.2% queue   0 COORD
+t+  33s  coordinator 3  view 4 [1, 2, 3]
+   n1    52/s  33% ##########                     machine cpu   1.1% queue   0 
+   n2    62/s  39% ############                   machine cpu   2.2% queue   0 
+   n3    45/s  28% #########                      machine cpu   2.2% queue   0 COORD
+t+  34s  coordinator 3  view 4 [1, 2, 3]
+   n1    51/s  31% #########                      machine cpu   1.1% queue   0 
+   n2    59/s  36% ###########                    machine cpu   2.2% queue   0 
+   n3    53/s  33% ##########                     machine cpu   2.2% queue   0 COORD
+t+  35s  coordinator 3  view 4 [1, 2, 3]
+   n1    45/s  31% #########                      machine cpu   2.2% queue   0 
+   n2    53/s  36% ###########                    machine cpu   2.2% queue   0 
+   n3    49/s  33% ##########                     machine cpu   4.4% queue   0 COORD
+t+  36s  coordinator 3  view 4 [1, 2, 3]
+   n1    60/s  35% ###########                    machine cpu   1.1% queue   0 
+   n2    57/s  33% ##########                     machine cpu   2.2% queue   0 
+   n3    54/s  32% #########                      machine cpu   2.2% queue   0 COORD
+t+  37s  coordinator 3  view 4 [1, 2, 3]
+   n1    48/s  31% #########                      machine cpu   2.2% queue   0 
+   n2    64/s  41% ############                   machine cpu   3.3% queue   0 
+   n3    43/s  28% ########                       machine cpu   4.4% queue   0 COORD
+t+  38s  coordinator 3  view 4 [1, 2, 3]
+   n1    54/s  34% ##########                     machine cpu   3.3% queue   0 
+   n2    58/s  36% ###########                    machine cpu   2.2% queue   0 
+   n3    49/s  30% #########                      machine cpu   2.2% queue   0 COORD
+t+  39s  coordinator 3  view 4 [1, 2, 3]
+   n1    48/s  32% #########                      machine cpu   3.3% queue   0 
+   n2    58/s  38% ###########                    machine cpu   2.2% queue   0 
+   n3    46/s  30% #########                      machine cpu   3.3% queue   0 COORD
+t+  40s  coordinator 2  view 5 [1, 2]
+   n1    82/s  50% ###############                machine cpu   1.1% queue   0 
+   n2    69/s  42% #############                  machine cpu   1.1% queue   0 COORD
+   n3    14/s   8% ##                             machine cpu   0.0% queue   0 SILENCED
+t+  41s  coordinator 2  view 5 [1, 2]
+   n1    71/s  49% ###############                machine cpu   2.2% queue   0 
+   n2    75/s  51% ###############                machine cpu   3.3% queue   0 COORD
+   n3     0/s   0%                                machine cpu   0.0% queue   0 SILENCED
+t+  42s  coordinator 2  view 5 [1, 2]
+   n1    63/s  46% ##############                 machine cpu   3.3% queue   0 
+   n2    74/s  54% ################               machine cpu   2.2% queue   0 COORD
+   n3     0/s   0%                                machine cpu   1.1% queue   0 SILENCED
+t+  43s  coordinator 2  view 5 [1, 2]
+   n1    80/s  54% ################               machine cpu   2.2% queue   0 
+   n2    68/s  46% ##############                 machine cpu   3.3% queue   0 COORD
+   n3     0/s   0%                                machine cpu   0.0% queue   0 SILENCED
+t+  44s  coordinator 2  view 5 [1, 2]
+   n1    85/s  51% ###############                machine cpu   2.2% queue   0 
+   n2    83/s  49% ###############                machine cpu   3.3% queue   0 COORD
+   n3     0/s   0%                                machine cpu   1.1% queue   0 SILENCED
+t+  45s  coordinator 2  view 5 [1, 2]
+   n1    79/s  50% ###############                machine cpu   3.3% queue   0 
+   n2    79/s  50% ###############                machine cpu   2.2% queue   0 COORD
+   n3     0/s   0%                                machine cpu   0.0% queue   0 SILENCED
+t+  46s  coordinator 2  view 5 [1, 2]
+   n1    85/s  53% ################               machine cpu   3.3% queue   0 
+   n2    76/s  47% ##############                 machine cpu   4.4% queue   0 COORD
+   n3     0/s   0%                                machine cpu   0.0% queue   0 SILENCED
+t+  47s  coordinator 2  view 6 [1, 2, 3]
+   n1    93/s  53% ################               machine cpu   2.2% queue   0 
+   n2    79/s  46% ##############                 machine cpu   5.5% queue   1 COORD
+   n3     2/s   1%                                machine cpu   3.3% queue   0 
+t+  48s  coordinator 2  view 6 [1, 2, 3]
+   n1    55/s  35% ##########                     machine cpu   3.3% queue   0 
+   n2    48/s  30% #########                      machine cpu   2.2% queue   0 COORD
+   n3    56/s  35% ###########                    machine cpu   3.3% queue   0 
+t+  49s  coordinator 2  view 6 [1, 2, 3]
+   n1    59/s  38% ###########                    machine cpu   3.3% queue   0 
+   n2    42/s  27% ########                       machine cpu   3.3% queue   0 COORD
+   n3    56/s  36% ###########                    machine cpu   2.2% queue   0 
+t+  50s  coordinator 2  view 6 [1, 2, 3]
+   n1    52/s  35% ##########                     machine cpu   2.2% queue   0 
+   n2    46/s  31% #########                      machine cpu   3.3% queue   0 COORD
+   n3    51/s  34% ##########                     machine cpu   1.1% queue   0 
+t+  51s  coordinator 2  view 6 [1, 2, 3]
+   n1    56/s  34% ##########                     machine cpu   3.3% queue   0 
+   n2    55/s  33% ##########                     machine cpu   3.3% queue   0 COORD
+   n3    55/s  33% ##########                     machine cpu   3.3% queue   0 
+t+  52s  coordinator 2  view 6 [1, 2, 3]
+   n1    45/s  32% ##########                     machine cpu   2.2% queue   0 
+   n2    40/s  29% #########                      machine cpu   3.3% queue   0 COORD
+   n3    54/s  39% ############                   machine cpu   2.2% queue   0 
+t+  53s  coordinator 2  view 6 [1, 2, 3]
+   n1    50/s  39% ############                   machine cpu   2.2% queue   0 
+   n2    38/s  30% #########                      machine cpu   3.3% queue   0 COORD
+   n3    40/s  31% #########                      machine cpu   2.2% queue   0 
+t+  54s  coordinator 2  view 6 [1, 2, 3]
+   n1    46/s  36% ###########                    machine cpu   1.1% queue   0 
+   n2    42/s  33% ##########                     machine cpu   1.1% queue   0 COORD
+   n3    40/s  31% #########                      machine cpu   1.1% queue   0 
+t+  55s  coordinator 2  view 6 [1, 2, 3]
+   n1    45/s  33% ##########                     machine cpu   3.3% queue   0 
+   n2    42/s  30% #########                      machine cpu   3.3% queue   0 COORD
+   n3    51/s  37% ###########                    machine cpu   2.2% queue   0 
+t+  56s  coordinator 2  view 6 [1, 2, 3]
+   n1    45/s  32% ##########                     machine cpu   2.2% queue   0 
+   n2    47/s  34% ##########                     machine cpu   3.3% queue   0 COORD
+   n3    48/s  34% ##########                     machine cpu   3.3% queue   0 
+t+  57s  coordinator 2  view 6 [1, 2, 3]
+   n1    59/s  38% ###########                    machine cpu   3.3% queue   0 
+   n2    44/s  29% #########                      machine cpu   3.3% queue   0 COORD
+   n3    51/s  33% ##########                     machine cpu   3.3% queue   0 
+t+  58s  coordinator 2  view 6 [1, 2, 3]
+   n1    50/s  34% ##########                     machine cpu   2.2% queue   0 
+   n2    45/s  31% #########                      machine cpu   2.2% queue   0 COORD
+   n3    51/s  35% ##########                     machine cpu   3.3% queue   0 
+t+  59s  coordinator 2  view 6 [1, 2, 3]
+   n1    52/s  36% ###########                    machine cpu   2.2% queue   0 
+   n2    50/s  34% ##########                     machine cpu   3.3% queue   0 COORD
+   n3    43/s  30% #########                      machine cpu   2.2% queue   0 
+t+  60s  coordinator 2  view 6 [1, 2, 3]
+   n1    52/s  32% ##########                     machine cpu   2.2% queue   0 
+   n2    56/s  35% ##########                     machine cpu   3.3% queue   0 COORD
+   n3    53/s  33% ##########                     machine cpu   2.2% queue   0 
+
+==================================================================
+  6. Peer discovery
+==================================================================
+Simulated users register in the Discovery Service: role, zone, endpoint and
+capabilities. Every register, refresh (every 10 s) and zone move (about every
+30 s) is a committed write in the replicated log, so all three nodes apply the
+same changes in the same order. Below: who is in a zone, who offers a
+capability, asked of every node; then a hash of each node's whole directory.
+cluster ready: view 2, coordinator 1
+load: 150 requests/s in total from 3 client machine(s) until the demo stops it
+extra load (presence): +20 requests/s from 3 client machine(s) until the demo stops it
+
+>> 1,000 users per client machine are registering (spread over 10 s)
+
+>> who is in zone 3? (asked of each node)
+{"applied":7011,"matched":95,"node":1,"status":"Active","users":[{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.16","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.34","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.59","zone":3},{"caps":["Technician","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.64","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.72","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.109","zone":3},{"caps":["Medic","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.112","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.122","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.134","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.148","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.152","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.199","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.226","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.245","zone":3},{"caps":["Technician"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.262","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.286","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.328","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.365","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.384","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.406","zone":3}]}
+{"applied":7011,"matched":95,"node":2,"status":"Active","users":[{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.16","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.34","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.59","zone":3},{"caps":["Technician","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.64","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.72","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.109","zone":3},{"caps":["Medic","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.112","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.122","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.134","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.148","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.152","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.199","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.226","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.245","zone":3},{"caps":["Technician"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.262","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.286","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.328","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.365","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.384","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.406","zone":3}]}
+{"applied":7014,"matched":95,"node":3,"status":"Active","users":[{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.16","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.34","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.59","zone":3},{"caps":["Technician","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.64","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.72","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.109","zone":3},{"caps":["Medic","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.112","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.122","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.134","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.148","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.152","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.199","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.226","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.245","zone":3},{"caps":["Technician"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.262","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.286","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.328","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.365","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.384","zone":3},{"caps":[],"endpoint":"client1.0:0","role":"Member","user":"1.0.406","zone":3}]}
+agree: 3 nodes give the same 95 user(s)
+
+>> who in zone 3 is a medic?
+{"applied":8077,"matched":1,"node":1,"status":"Active","users":[{"caps":["Medic","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.112","zone":3}]}
+{"applied":8078,"matched":1,"node":2,"status":"Active","users":[{"caps":["Medic","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.112","zone":3}]}
+{"applied":8078,"matched":1,"node":3,"status":"Active","users":[{"caps":["Medic","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.112","zone":3}]}
+agree: 3 nodes give the same 1 user(s)
+
+>> who anywhere has a vehicle?
+{"applied":9104,"matched":93,"node":1,"status":"Active","users":[{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.9","zone":22},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.48","zone":17},{"caps":["Technician","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.64","zone":20},{"caps":["Vehicle","Generator"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.70","zone":23},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.71","zone":22},{"caps":["Medic","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.112","zone":3},{"caps":["Technician","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.159","zone":8},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.191","zone":21},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.221","zone":17},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.238","zone":8},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.260","zone":2},{"caps":["Medic","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.282","zone":13},{"caps":["Vehicle","Volunteer"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.283","zone":8},{"caps":["Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.83","zone":23},{"caps":["SecurityOfficer","Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.123","zone":10},{"caps":["SecurityOfficer","Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.142","zone":1},{"caps":["Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.182","zone":27},{"caps":["Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.184","zone":2},{"caps":["Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.261","zone":17},{"caps":["SecurityOfficer","Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.367","zone":25}]}
+{"applied":9105,"matched":93,"node":2,"status":"Active","users":[{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.9","zone":22},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.48","zone":17},{"caps":["Technician","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.64","zone":20},{"caps":["Vehicle","Generator"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.70","zone":23},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.71","zone":22},{"caps":["Medic","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.112","zone":3},{"caps":["Technician","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.159","zone":8},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.191","zone":21},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.221","zone":17},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.238","zone":8},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.260","zone":2},{"caps":["Medic","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.282","zone":13},{"caps":["Vehicle","Volunteer"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.283","zone":8},{"caps":["Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.83","zone":23},{"caps":["SecurityOfficer","Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.123","zone":10},{"caps":["SecurityOfficer","Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.142","zone":1},{"caps":["Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.182","zone":27},{"caps":["Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.184","zone":2},{"caps":["Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.261","zone":17},{"caps":["SecurityOfficer","Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.367","zone":25}]}
+{"applied":9108,"matched":93,"node":3,"status":"Active","users":[{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.9","zone":22},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.48","zone":17},{"caps":["Technician","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.64","zone":20},{"caps":["Vehicle","Generator"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.70","zone":23},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.71","zone":22},{"caps":["Medic","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.112","zone":3},{"caps":["Technician","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.159","zone":8},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.191","zone":21},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.221","zone":17},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.238","zone":8},{"caps":["Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.260","zone":2},{"caps":["Medic","Vehicle"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.282","zone":13},{"caps":["Vehicle","Volunteer"],"endpoint":"client1.0:0","role":"Responder","user":"1.0.283","zone":8},{"caps":["Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.83","zone":23},{"caps":["SecurityOfficer","Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.123","zone":10},{"caps":["SecurityOfficer","Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.142","zone":1},{"caps":["Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.182","zone":27},{"caps":["Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.184","zone":2},{"caps":["Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.261","zone":17},{"caps":["SecurityOfficer","Vehicle"],"endpoint":"client1.1:0","role":"Responder","user":"1.1.367","zone":25}]}
+agree: 3 nodes give the same 93 user(s)
+
+>> the whole directory on each node: same hash at the same log position
+   (under churn: at the latest checkpoint all three recorded, every 1,024 entries)
+{"node":1,"status":"Active","applied":10608,"records":3000,"online":3000,"hash":"c0c3c20f406a6fbe"}
+{"node":2,"status":"Active","applied":10608,"records":3000,"online":3000,"hash":"c0c3c20f406a6fbe"}
+{"node":3,"status":"Active","applied":10610,"records":3000,"online":3000,"hash":"891fbd7695e1b02a"}
+agree: 3 nodes hold the same directory at log position 10240 (checkpoint)
+
+==================================================================
+  7. Direct P2P exchange
+==================================================================
+Two client processes register in the directory with their peer listeners
+as endpoints. One asks the directory who is in its zone: the only cloud
+traffic of the exchange. From then on they talk directly: incident
+summaries with a photo one way, an acknowledgment back, each acknowledged
+on the peer link so nothing is lost. One process goes offline; the other
+holds what it publishes meanwhile (once per process, at most R per
+addressee, never past the update's expiry) and delivers it when it returns. The bytes show the cloud
+carried none of it.
+[  0.0 s] A 1.920.1 and B 1.921.1 register in the directory, zone 5; endpoints 172.30.0.21:46239 and 172.30.0.21:39855
+[  1.0 s] A asks the directory who is in zone 5: 50 users, B among them, at 172.30.0.21:39855
+[  1.0 s] A publishes 20 incident summaries with a 2 KB photo each; B receives 20 directly from A's process, median 1 ms after they were sent
+[  1.0 s] A offers a medic (2 units); B receives the resource offer directly
+[  1.0 s] B acknowledges the first one; A receives "on my way" from 1.921.1
+[  1.0 s] B's process goes OFFLINE: it sends nothing and drops what arrives
+[  4.1 s] A publishes another; B does not acknowledge, so A holds 1 update(s) for B (at most R = 32)
+[  6.1 s] B comes back ONLINE and says hello to its peers
+[  6.1 s] B receives the held update 1.920.1#1796480710594022 from A, 5033 ms after it was published
+[  6.1 s] bytes since discovery: 44221 between the peers; 0 from these clients to the cloud, presence refreshes only, none of the updates
+
+==================================================================
+  8. Offline peer
+==================================================================
+One more client process joins and, 5 s later, loses its link for 15 s while
+the others keep writing. Offline, its writes join a local outbox under their
+own request ids, and its reads are answered from its cache. Back online, it
+catches up on what changed, reports any update that crossed one made in the
+cloud meanwhile, replays its outbox in order (the cloud's request table makes
+a replay harmless if a write had already arrived), and catches up again.
+extra load (offline): +10 requests/s from 3 client machine(s) until the demo stops it
+[  5.1 s] client1.0: link DOWN, nothing reaches the cloud now
+[  5.2 s] client2.0: link DOWN, nothing reaches the cloud now
+[  5.4 s] client3.0: link DOWN, nothing reaches the cloud now
+[  5.4 s] client1.0: offline, 1 writes queued so far, 0 of 0 reads answered from its cache
+[  5.4 s] client2.0: offline, 1 writes queued so far, 0 of 0 reads answered from its cache
+[  5.4 s] client3.0: offline, 3 writes queued so far, 0 of 0 reads answered from its cache
+[  9.3 s] client1.0: offline, 24 writes queued so far, 1 of 1 reads answered from its cache
+[  9.3 s] client2.0: offline, 21 writes queued so far, 0 of 0 reads answered from its cache
+[  9.3 s] client3.0: offline, 18 writes queued so far, 1 of 1 reads answered from its cache
+[ 13.3 s] client1.0: offline, 38 writes queued so far, 2 of 2 reads answered from its cache
+[ 13.3 s] client2.0: offline, 30 writes queued so far, 0 of 0 reads answered from its cache
+[ 13.3 s] client3.0: offline, 29 writes queued so far, 2 of 2 reads answered from its cache
+[ 17.2 s] client1.0: offline, 52 writes queued so far, 4 of 4 reads answered from its cache
+[ 17.2 s] client2.0: offline, 44 writes queued so far, 0 of 0 reads answered from its cache
+[ 17.2 s] client3.0: offline, 41 writes queued so far, 4 of 4 reads answered from its cache
+[ 19.9 s] client1.0: link UP after 15.0 s, 58 writes to replay; catching up first
+[ 20.2 s] client3.0: link UP after 15.0 s, 48 writes to replay; catching up first
+[ 20.2 s] client3.0: conflict concurrent_update on 3.0.4/98643036/2 (resource 3.0.4/98643036/1)
+[ 20.2 s] client3.0: conflict concurrent_update on 3.0.3/98643036/2 (resource 3.0.3/98643036/1)
+[ 20.2 s] client3.0: conflict concurrent_update on 3.0.4/98643036/4 (resource 3.0.4/98643036/1)
+[ 20.9 s] client1.0: conflict concurrent_update on 1.0.5/a792869b/2 (resource 1.0.5/a792869b/1)
+[ 20.9 s] client1.0: conflict concurrent_update on 1.0.1/a792869b/3 (resource 1.0.1/a792869b/1)
+[ 20.9 s] client1.0: conflict concurrent_update on 1.0.5/a792869b/3 (resource 1.0.5/a792869b/1)
+[ 21.0 s] client2.0: link UP after 15.0 s, 52 writes to replay; catching up first
+[ 21.0 s] client2.0: conflict concurrent_update on 2.0.11/8edcea15/2 (resource 2.0.11/8edcea15/1)
+[ 21.0 s] client2.0: conflict concurrent_update on 2.0.19/8edcea15/3 (resource 2.0.19/8edcea15/1)
+[ 21.2 s] client3.0: RECONCILED in 532 ms: 4718 committed changes fetched, 48 writes replayed under their original ids, 0 obsolete, 3 concurrent updates, 0 refused on replay; online again
+[ 21.2 s] client1.0: offline, 66 writes queued so far, 4 of 4 reads answered from its cache
+[ 21.2 s] client2.0: offline, 57 writes queued so far, 1 of 1 reads answered from its cache
+[ 21.9 s] client1.0: RECONCILED in 2364 ms: 5322 committed changes fetched, 68 writes replayed under their original ids, 0 obsolete, 3 concurrent updates, 0 refused on replay; online again
+[ 22.1 s] client2.0: RECONCILED in 2306 ms: 5297 committed changes fetched, 60 writes replayed under their original ids, 0 obsolete, 2 concurrent updates, 0 refused on replay; online again
+
+==================================================================
+  9. Conflicting claim
+==================================================================
+Two clients claim the same generator, one of them while offline. Online,
+the first committed claim wins and a second is refused at once: no conflict
+state is needed. The offline client's claim is queued as a labelled
+speculative claim, carrying the version of the generator it last saw. On
+reconnection it is sent: the units are taken, so instead of silently giving
+them twice the generator moves into Reconciling, with both claimants
+recorded and visible to any client. The owner decides; else the claims
+expire.
+[  0.0 s] owner 1.901.1 offers generator 1.901.1/490460b1/3 in zone 4 (2 units free)
+[  0.5 s] A 1.900.1 has it in its cache at version 27266
+[  0.5 s] A's link goes DOWN
+[  0.5 s] A claims 1 unit offline: queued as speculative claim 1.900.1/7216c8d4/1, labelled as such
+[  0.5 s] B 1.901.2 claims 2 unit(s) online: GRANTED, lease 1.901.2/490460b1/1 by 1.901.2
+[  0.6 s] C 1.901.3 claims 1 unit online: REFUSED (units not available): first committed claim wins
+[  5.6 s] A's link comes back UP: catch up, replay the outbox, catch up again
+[  5.6 s] A reconciled in 18 ms: 1 replayed, 1 claim(s) moved into Reconciling, 0 refused
+[  5.6 s] any client asks for the claims on resource:1.901.1/490460b1/3:
+           lease 1.900.1/7216c8d4/1 by 1.900.1 (speculative), RECONCILING with 1.901.2/490460b1/1
+           lease 1.901.2/490460b1/1 by 1.901.2, RECONCILING with 1.900.1/7216c8d4/1
+[  7.6 s] the owner resolves for the earlier claim, B's; it was in Reconciling for 2022 ms
+           lease 1.901.2/490460b1/1 by 1.901.2
+
+==================================================================
+  Done
+==================================================================
+Event logs of this demo are under logs/demo-*/ on every machine;
+python analysis/analyze.py <dir with the run directories> draws their timelines.
+
+>> stopping the cluster and the load
+  [client1] stopping the demo: killed 8 stray process(es)
+  [client2] stopping the demo: killed 8 stray process(es)
+  [client3] stopping the demo: killed 8 stray process(es)
+stopped. Event logs: logs/demo-20261205-142440/ on each machine

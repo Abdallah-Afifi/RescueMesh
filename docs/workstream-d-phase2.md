@@ -108,18 +108,18 @@ The client learns of the refusal on reconnection, as a `speculative_refused` con
   - claim latency;
   - time in `Reconciling`, by how the pair ended: by the owner (who looks every 2 s in a cache brought up to date every 2 s, so this is mostly those periods, up to about 4 s), by a claimant's release, or at expiry;
   - stale-version rejections of claims (the nodes' `replan` events): two claims planned against the same version, the later one planned again. This is the race; a refusal means the item was already held.
-- Results (DL-090; `results/summary/conflict/conflict.md`, figure `conflict.png`), 5 seeds, 35 runs:
+- Results (DL-090, DL-092; `results/summary/conflict/conflict.md`, figure `conflict.png`), 5 seeds, 35 runs, the final runs on the merged code:
 
 | Configuration | Online refused: item held | Online planned again (stale) | Speculative into `Reconciling` | Speculative granted though changed | Claim latency p50 / p95 |
 |---|---|---|---|---|---|
-| 2 targets, half offline | 77% | 0.9% | 14% | 4% | 13.0 / 20.7 ms |
-| 8 targets, half offline | 61% | 1.0% | 26% | 8% | 13.0 / 20.7 ms |
-| 32 targets, half offline | 34% | 0.8% | 31% | 18% | 13.0 / 20.7 ms |
-| 8 targets, none offline | 73% | 0.9% | - | - | 12.9 / 20.7 ms |
-| 8 targets, all offline | 51% | 0.8% | 24% | 9% | 13.1 / 20.6 ms |
+| 2 targets, half offline | 77% | 0.9% | 12% | 3% | 12.9 / 20.6 ms |
+| 8 targets, half offline | 61% | 1.0% | 26% | 8% | 12.9 / 20.7 ms |
+| 32 targets, half offline | 34% | 0.7% | 31% | 18% | 13.0 / 20.6 ms |
+| 8 targets, none offline | 73% | 0.9% | - | - | 12.9 / 20.6 ms |
+| 8 targets, all offline | 51% | 0.8% | 23% | 8% | 13.0 / 20.6 ms |
 
-  - Pairs left `Reconciling` by the owner's decision in 65% of cases, at a median of 2.3–2.9 s (the owners' polling period and cache sync).
-  - 32% ended at expiry, at a median of 4.1–6.7 s, and 3% by a release.
+  - Pairs left `Reconciling` by the owner's decision in 65% of cases, at a median of 2.4–3.0 s (the owners' polling period and cache sync).
+  - 32% ended at expiry, at a median of 2.8–6.8 s, and 3% by a release.
   - Claim latency is one commit, whatever the contention.
 
 ## Tests

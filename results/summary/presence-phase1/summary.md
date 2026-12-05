@@ -1,5 +1,5 @@
 # Phase 1 results summary
-25 runs, 780669 measured operations. Every `_ci95` is the 95% t-interval half-width over seeds; values are averaged within a seed first.
+25 runs, 780660 measured operations. Every `_ci95` is the 95% t-interval half-width over seeds; values are averaged within a seed first.
 
 ## Data-quality warnings
 - presence-off-s1: no usable clock offset from client1 (unavailable), client2 (unavailable), client3 (unavailable), cloud1 (unavailable), cloud2 (unavailable), cloud3 (unavailable): their timestamps are not corrected, so cross-machine timelines (failover, detection, elections) carry their clock error. Harmless if every process ran on one machine; on the lab machines check chrony (or timesyncd) and that chronyc is on the PATH of a non-interactive ssh shell.
@@ -33,28 +33,28 @@ Throughput and latency are over requests with an `ok` reply. Requests that never
 
 | sweep | series | label | x | seeds | x_name | mode | concurrent_users | throughput | throughput_ci95 | mean_ms | mean_ms_ci95 | p50_ms | p50_ms_ci95 | p95_ms | p95_ms_ci95 | p99_ms | p99_ms_ci95 | retried_frac | retried_frac_ci95 | gave_up_frac | gave_up_frac_ci95 | unresolved_frac | unresolved_frac_ci95 | service_mean_us | service_mean_us_ci95 | service_p50_us | service_p50_us_ci95 | service_p99_us | service_p99_us_ci95 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| presence | presence | off | 0 | 5 | users in the directory | open | 1500 | 400 | 4.15 | 13.2 | 0.0547 | 13 | 0.017 | 22.4 | 0.247 | 30 | 0.918 | 0 | 0 | 0 | 0 | 0 | 0 | 82.1 | 5.25 | 79.6 | 7.48 | 291 | 37.4 |
-| presence | presence | u1500 | 1500 | 5 | users in the directory | open | 1500 | 612 | 3.68 | 11.3 | 0.0643 | 11.6 | 0.063 | 20.2 | 0.294 | 26.1 | 0.796 | 0 | 0 | 0 | 0 | 0 | 0 | 34.6 | 2.98 | 2 | 0 | 131 | 10.9 |
-| presence | presence, coordinator silenced | u3000-fail | 3000 | 5 | users in the directory | open | 3000 | 823 | 3.82 | 11.5 | 0.645 | 10.8 | 0.0604 | 19.1 | 0.315 | 28.4 | 2.95 | 0.00515 | 0.00208 | 0 | 0 | 0 | 0 | 33.1 | 1.4 | 0 | 0 | 156 | 10.9 |
-| presence | presence | u3000 | 3000 | 5 | users in the directory | open | 3000 | 823 | 3.75 | 10.5 | 0.0735 | 11.1 | 0.0773 | 18.8 | 0.254 | 23.9 | 0.419 | 0 | 0 | 0 | 0 | 0 | 0 | 32.5 | 1.24 | 0 | 0 | 150 | 9.48 |
-| presence | presence | u6000 | 6000 | 5 | users in the directory | open | 6000 | 1.25e+03 | 5.08 | 9.84 | 0.0548 | 10.7 | 0.0465 | 17.4 | 0.894 | 23.1 | 0.291 | 0 | 0 | 0 | 0 | 0 | 0 | 28.6 | 1.47 | 0 | 0 | 181 | 21.6 |
+| presence | presence | off | 0 | 5 | users in the directory | open | 1500 | 400 | 4.17 | 13.2 | 0.237 | 13 | 0.168 | 22.3 | 0.679 | 29.6 | 1.57 | 0 | 0 | 0 | 0 | 0 | 0 | 75.2 | 3.83 | 73 | 3.62 | 261 | 28.4 |
+| presence | presence | u1500 | 1500 | 5 | users in the directory | open | 1500 | 612 | 3.69 | 11.3 | 0.113 | 11.6 | 0.0768 | 20.1 | 0.329 | 26.1 | 0.488 | 0 | 0 | 0 | 0 | 0 | 0 | 34.4 | 2.06 | 2.8 | 1.04 | 133 | 9.91 |
+| presence | presence, coordinator silenced | u3000-fail | 3000 | 5 | users in the directory | open | 3000 | 823 | 3.75 | 12 | 0.746 | 10.9 | 0.0107 | 19.2 | 0.255 | 33.8 | 8.36 | 0.00621 | 0.00194 | 0 | 0 | 0 | 0 | 32.8 | 0.524 | 1 | 0 | 155 | 8.09 |
+| presence | presence | u3000 | 3000 | 5 | users in the directory | open | 3000 | 823 | 3.75 | 10.5 | 0.0956 | 11.1 | 0.0823 | 18.6 | 0.269 | 24 | 0.485 | 0 | 0 | 0 | 0 | 0 | 0 | 32.6 | 1.5 | 1 | 0 | 151 | 15.5 |
+| presence | presence | u6000 | 6000 | 5 | users in the directory | open | 6000 | 1.25e+03 | 5.11 | 9.83 | 0.0658 | 10.7 | 0.0637 | 17.4 | 0.541 | 22.9 | 0.104 | 0 | 0 | 0 | 0 | 0 | 0 | 28.7 | 0.612 | 0 | 0 | 176 | 4.06 |
 
 ## Injected failures (only silences inside the measured window; failover definition in analyze.failures; a censored failover counts as its horizon, a lower bound)
 | sweep | label | victim_role | seeds | failover_s | failover_s_ci95 | detect_s | detect_s_ci95 | view_removal_s | view_removal_s_ci95 | recovery_s | recovery_s_ci95 | sync_s | sync_s_ci95 | catch_up_entries | catch_up_entries_ci95 | peak_p99_ms | peak_p99_ms_ci95 | retries_during | retries_during_ci95 | injections | censored | no_baseline | worked_before_active |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| presence | u3000-fail | coordinator | 5 | 0.5 | 0 | 0.233 | 0.0222 | 0.327 | 0.08 | 0.328 | 0.166 | 0.328 | 0.166 | 7.18e+03 | 145 | 339 | 83.7 | 166 | 61.6 | 5 | 0 | 0 | 0 |
+| presence | u3000-fail | coordinator | 5 | 0.7 | 0.34 | 0.272 | 0.0312 | 0.371 | 0.0928 | 0.254 | 0.123 | 0.254 | 0.123 | 7.14e+03 | 94.4 | 414 | 165 | 198 | 73.4 | 5 | 0 | 0 | 0 |
 
 ## Before / during / after each silence
 | sweep | label | phase | seeds | throughput | throughput_ci95 | mean_ms | mean_ms_ci95 | p50_ms | p50_ms_ci95 | p99_ms | p99_ms_ci95 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| presence | u3000-fail | before | 5 | 825 | 8.08 | 10.5 | 0.0464 | 11.1 | 0.0877 | 23.7 | 0.407 |
-| presence | u3000-fail | during | 5 | 817 | 7.41 | 14.6 | 2.47 | 9.12 | 0.0453 | 214 | 93.6 |
-| presence | u3000-fail | after | 5 | 821 | 5.09 | 10.6 | 0.0878 | 11.1 | 0.0726 | 24.9 | 0.331 |
+| presence | u3000-fail | before | 5 | 825 | 8.15 | 10.5 | 0.1 | 11.1 | 0.0962 | 23.5 | 0.523 |
+| presence | u3000-fail | during | 5 | 816 | 6.93 | 16.1 | 3.26 | 9.18 | 0.0957 | 258 | 106 |
+| presence | u3000-fail | after | 5 | 821 | 5.08 | 10.7 | 0.252 | 11.1 | 0.0198 | 25.9 | 2.93 |
 
 ## Coordinator elections after start-up
 | sweep | label | seeds | duration_s | duration_s_ci95 | from_suspect_s | from_suspect_s_ci95 | from_inject_s | from_inject_s_ci95 |
 |---|---|---|---|---|---|---|---|---|
-| presence | u3000-fail | 5 | 0.0118 | 0.00118 | 0.0903 | 0.0734 | 0.324 | 0.0794 |
+| presence | u3000-fail | 5 | 0.0128 | 0.00131 | 0.0957 | 0.069 | 0.368 | 0.0925 |
 
 ## False suspicions and wrongful removals (pooled: total count / total node-hours)
 | sweep | label | node_hours | suspects | false_suspects | view_removals | wrongful_removals | false_suspects_per_node_hour | wrongful_removals_per_node_hour |
@@ -68,54 +68,54 @@ Throughput and latency are over requests with an `ok` reply. Requests that never
 ## Load distribution (jain_busy_per_core: fairness against capacity)
 | sweep | label | seeds | jain_busy | jain_busy_ci95 | jain_busy_per_core | jain_busy_per_core_ci95 | jain_count | jain_count_ci95 | busy_share_n1 | busy_share_n1_ci95 | busy_share_n2 | busy_share_n2_ci95 | busy_share_n3 | busy_share_n3_ci95 | capacity_share_n1 | capacity_share_n1_ci95 | capacity_share_n2 | capacity_share_n2_ci95 | capacity_share_n3 | capacity_share_n3_ci95 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| presence | off | 5 | 0.998 | 0.000828 | 0.998 | 0.000828 | 0.998 | 0.000654 | 0.323 | 0.0166 | 0.333 | 0.017 | 0.344 | 0.00547 | 0.333 | 0 | 0.333 | 0 | 0.333 | 0 |
-| presence | u1500 | 5 | 0.999 | 0.000383 | 0.999 | 0.000383 | 1 | 0.000252 | 0.33 | 0.00799 | 0.334 | 0.0174 | 0.337 | 0.0107 | 0.333 | 0 | 0.333 | 0 | 0.333 | 0 |
-| presence | u3000-fail | 5 | 0.975 | 0.00602 | 0.975 | 0.00602 | 0.969 | 0.00234 | 0.309 | 0.0811 | 0.332 | 0.085 | 0.359 | 0.0126 | 0.333 | 0 | 0.333 | 0 | 0.333 | 0 |
-| presence | u3000 | 5 | 0.999 | 0.000698 | 0.999 | 0.000698 | 1 | 0.000252 | 0.331 | 0.0108 | 0.331 | 0.0136 | 0.338 | 0.00688 | 0.333 | 0 | 0.333 | 0 | 0.333 | 0 |
-| presence | u6000 | 5 | 0.997 | 0.00205 | 0.997 | 0.00205 | 1 | 0.000167 | 0.333 | 0.022 | 0.341 | 0.0256 | 0.326 | 0.0218 | 0.333 | 0 | 0.333 | 0 | 0.333 | 0 |
+| presence | off | 5 | 0.999 | 0.000433 | 0.999 | 0.000433 | 0.998 | 0.000669 | 0.329 | 0.0155 | 0.331 | 0.0131 | 0.34 | 0.00593 | 0.333 | 0 | 0.333 | 0 | 0.333 | 0 |
+| presence | u1500 | 5 | 0.999 | 0.0004 | 0.999 | 0.0004 | 0.999 | 0.000257 | 0.331 | 0.012 | 0.333 | 0.0179 | 0.335 | 0.0115 | 0.333 | 0 | 0.333 | 0 | 0.333 | 0 |
+| presence | u3000-fail | 5 | 0.978 | 0.00649 | 0.978 | 0.00649 | 0.969 | 0.00093 | 0.31 | 0.069 | 0.328 | 0.0809 | 0.363 | 0.0124 | 0.333 | 0 | 0.333 | 0 | 0.333 | 0 |
+| presence | u3000 | 5 | 0.999 | 0.00141 | 0.999 | 0.00141 | 1 | 0.000198 | 0.334 | 0.0121 | 0.329 | 0.022 | 0.337 | 0.0108 | 0.333 | 0 | 0.333 | 0 | 0.333 | 0 |
+| presence | u6000 | 5 | 0.998 | 0.0015 | 0.998 | 0.0015 | 1 | 6.92e-05 | 0.331 | 0.0135 | 0.335 | 0.0304 | 0.334 | 0.018 | 0.333 | 0 | 0.333 | 0 | 0.333 | 0 |
 
 ## Planner service time (plans finished in the measured window)
 | sweep | label | seeds | plans | plans_ci95 | service_mean_us | service_mean_us_ci95 | service_p50_us | service_p50_us_ci95 | service_p99_us | service_p99_us_ci95 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| presence | off | 5 | 1.72e+04 | 262 | 82.1 | 5.25 | 79.6 | 7.48 | 291 | 37.4 |
-| presence | u1500 | 5 | 2.43e+04 | 373 | 34.6 | 2.98 | 2 | 0 | 131 | 10.9 |
-| presence | u3000-fail | 5 | 3.1e+04 | 260 | 33.1 | 1.4 | 0 | 0 | 156 | 10.9 |
-| presence | u3000 | 5 | 3.1e+04 | 196 | 32.5 | 1.24 | 0 | 0 | 150 | 9.48 |
-| presence | u6000 | 5 | 4.47e+04 | 321 | 28.6 | 1.47 | 0 | 0 | 181 | 21.6 |
+| presence | off | 5 | 1.72e+04 | 359 | 75.2 | 3.83 | 73 | 3.62 | 261 | 28.4 |
+| presence | u1500 | 5 | 2.43e+04 | 285 | 34.4 | 2.06 | 2.8 | 1.04 | 133 | 9.91 |
+| presence | u3000-fail | 5 | 3.09e+04 | 148 | 32.8 | 0.524 | 1 | 0 | 155 | 8.09 |
+| presence | u3000 | 5 | 3.09e+04 | 249 | 32.6 | 1.5 | 1 | 0 | 151 | 15.5 |
+| presence | u6000 | 5 | 4.46e+04 | 209 | 28.7 | 0.612 | 0 | 0 | 176 | 4.06 |
 
 ## Heartbeat and protocol overhead per node (rates over the whole run)
 | sweep | label | node | seeds | heartbeats_per_s | heartbeats_per_s_ci95 | heartbeat_bytes_per_s | heartbeat_bytes_per_s_ci95 | net_tx_bytes_per_s | net_tx_bytes_per_s_ci95 | net_rx_bytes_per_s | net_rx_bytes_per_s_ci95 | peer_msgs_per_s | peer_msgs_per_s_ci95 | retransmits_per_s | retransmits_per_s_ci95 | bare_acks_per_s | bare_acks_per_s_ci95 | msgs_tx_election_per_s | msgs_tx_election_per_s_ci95 | msgs_tx_replication_per_s | msgs_tx_replication_per_s_ci95 | msgs_tx_claim_per_s | msgs_tx_claim_per_s_ci95 | msgs_tx_commit_per_s | msgs_tx_commit_per_s_ci95 | msgs_tx_other_per_s | msgs_tx_other_per_s_ci95 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| presence | off | 1 | 5 | 20 | 0.0196 | 649 | 0.752 | 1.36e+05 | 6.19e+04 | 8.36e+04 | 2.06e+03 | 873 | 279 | 0 | 0 | 6.29 | 3.08 | 0 | 0 | 486 | 206 | 205 | 6.54 | 182 | 78.8 | 0 | 0 |
-| presence | off | 2 | 5 | 20 | 0.0158 | 649 | 0.601 | 1.19e+05 | 6.81e+04 | 8.34e+04 | 952 | 792 | 279 | 0 | 0 | 6.49 | 2.28 | 0 | 0 | 425 | 207 | 207 | 5.47 | 159 | 77.2 | 0 | 0 |
-| presence | off | 3 | 5 | 20 | 0.0135 | 650 | 1.01 | 8e+04 | 2.9e+03 | 8.35e+04 | 1.11e+03 | 625 | 6.99 | 0.00837 | 0.00949 | 7.75 | 0.905 | 0.0222 | 0.0617 | 301 | 3.12 | 211 | 2.72 | 114 | 2 | 0 | 0 |
-| presence | u1500 | 1 | 5 | 20 | 0.0155 | 657 | 0.468 | 2.03e+05 | 7.37e+04 | 1.06e+05 | 1.75e+03 | 1.26e+03 | 400 | 0 | 0 | 5.82 | 2.57 | 0 | 0 | 696 | 295 | 309 | 6.14 | 260 | 110 | 0 | 0 |
-| presence | u1500 | 2 | 5 | 20 | 0.0182 | 653 | 10.8 | 1.82e+05 | 7.81e+04 | 1.06e+05 | 1.04e+03 | 1.15e+03 | 402 | 0 | 0 | 5.42 | 1.25 | 0 | 0 | 609 | 297 | 309 | 4.33 | 228 | 110 | 0 | 0 |
-| presence | u1500 | 3 | 5 | 20 | 0.0156 | 654 | 11.6 | 1.34e+05 | 4.28e+03 | 1.05e+05 | 967 | 893 | 7.13 | 0.0027 | 0.0075 | 7.37 | 1.05 | 0.0594 | 0.0688 | 429 | 2.76 | 304 | 2.16 | 159 | 2.36 | 0 | 0 |
-| presence | u3000-fail | 1 | 5 | 18.4 | 1.88 | 604 | 67.2 | 2.38e+05 | 1.29e+04 | 2.01e+05 | 1.16e+05 | 1.35e+03 | 97.8 | 33.7 | 54.9 | 8.37 | 2.07 | 0.011 | 0.0186 | 699 | 137 | 387 | 72.7 | 265 | 33.6 | 0.0219 | 0.0258 |
-| presence | u3000-fail | 2 | 5 | 18.9 | 1.87 | 624 | 66.6 | 2.34e+05 | 1.38e+04 | 1.95e+05 | 1.13e+05 | 1.32e+03 | 97.8 | 51.5 | 54 | 6.24 | 1.75 | 0.0164 | 0.0186 | 659 | 138 | 406 | 74.9 | 253 | 34.5 | 0.0247 | 0.0423 |
-| presence | u3000-fail | 3 | 5 | 20 | 0.014 | 664 | 0.422 | 4e+05 | 1.05e+05 | 1.29e+05 | 1.29e+03 | 1.5e+03 | 7.38 | 88.7 | 2.44 | 5.66 | 1.37 | 0.0973 | 0.0184 | 763 | 2.71 | 435 | 2.61 | 298 | 2.7 | 0 | 0 |
-| presence | u3000 | 1 | 5 | 20 | 0.0187 | 655 | 10.4 | 2.99e+05 | 9.16e+04 | 1.35e+05 | 1.81e+03 | 1.68e+03 | 530 | 0 | 0 | 7.51 | 5.46 | 0 | 0 | 925 | 393 | 414 | 6.22 | 341 | 143 | 0 | 0 |
-| presence | u3000 | 2 | 5 | 20 | 0.0188 | 661 | 0.522 | 2.72e+05 | 9.33e+04 | 1.35e+05 | 1.19e+03 | 1.52e+03 | 528 | 0 | 0 | 5.74 | 1.66 | 0 | 0 | 809 | 393 | 412 | 9.05 | 299 | 143 | 0 | 0 |
-| presence | u3000 | 3 | 5 | 20 | 0.0187 | 662 | 0.492 | 2.14e+05 | 2.35e+03 | 1.34e+05 | 905 | 1.18e+03 | 6.09 | 0.0027 | 0.0075 | 10.3 | 1.55 | 0.0594 | 0.0688 | 570 | 2.94 | 404 | 2.23 | 208 | 1.36 | 0 | 0 |
-| presence | u6000 | 1 | 5 | 20 | 0.0192 | 665 | 0.638 | 4.87e+05 | 1.18e+05 | 1.88e+05 | 1.21e+03 | 2.51e+03 | 785 | 0 | 0 | 7.11 | 4.79 | 0 | 0 | 1.39e+03 | 589 | 618 | 18 | 510 | 214 | 0 | 0 |
-| presence | u6000 | 2 | 5 | 20 | 0.0156 | 665 | 0.272 | 4.15e+05 | 9.59e+04 | 1.89e+05 | 1.32e+03 | 2.05e+03 | 627 | 0 | 0 | 6.64 | 2.21 | 0 | 0 | 1.04e+03 | 477 | 625 | 24.7 | 384 | 174 | 0 | 0 |
-| presence | u6000 | 3 | 5 | 20 | 0.0177 | 666 | 0.666 | 4.08e+05 | 1.03e+05 | 1.86e+05 | 830 | 2e+03 | 640 | 0.0162 | 0.0219 | 9.65 | 3.79 | 0.0649 | 0.0735 | 1.03e+03 | 477 | 603 | 15.6 | 373 | 178 | 0 | 0 |
+| presence | off | 1 | 5 | 20 | 0.0196 | 649 | 0.582 | 1.36e+05 | 6.14e+04 | 8.32e+04 | 2.67e+03 | 873 | 278 | 0 | 0 | 6.38 | 3.24 | 0 | 0 | 486 | 206 | 206 | 6.17 | 182 | 78.4 | 0 | 0 |
+| presence | off | 2 | 5 | 20 | 0.0143 | 645 | 10.9 | 1.19e+05 | 6.83e+04 | 8.33e+04 | 1.28e+03 | 792 | 279 | 0 | 0 | 6.22 | 1.98 | 0 | 0 | 425 | 207 | 208 | 5.58 | 159 | 77.1 | 0 | 0 |
+| presence | off | 3 | 5 | 20 | 0.0198 | 646 | 11.6 | 7.9e+04 | 3.89e+03 | 8.29e+04 | 1.59e+03 | 621 | 9.51 | 0.0111 | 0.0144 | 7.66 | 0.565 | 0.0555 | 0.0645 | 300 | 2.28 | 208 | 3.87 | 113 | 3.45 | 0 | 0 |
+| presence | u1500 | 1 | 5 | 20 | 0.0185 | 657 | 0.475 | 2.03e+05 | 7.33e+04 | 1.07e+05 | 1.78e+03 | 1.26e+03 | 400 | 0 | 0 | 5.81 | 2.57 | 0 | 0 | 696 | 295 | 308 | 5.89 | 260 | 110 | 0 | 0 |
+| presence | u1500 | 2 | 5 | 20 | 0.0153 | 657 | 0.587 | 1.82e+05 | 7.85e+04 | 1.07e+05 | 1.14e+03 | 1.14e+03 | 402 | 0 | 0 | 5.35 | 1.21 | 0 | 0 | 609 | 297 | 307 | 6.78 | 228 | 111 | 0 | 0 |
+| presence | u1500 | 3 | 5 | 20 | 0.0191 | 658 | 0.432 | 1.35e+05 | 4.45e+03 | 1.05e+05 | 1.48e+03 | 895 | 7.03 | 0 | 0 | 7.49 | 1.25 | 0.054 | 0.0628 | 429 | 2.5 | 306 | 2.39 | 160 | 2.34 | 0 | 0 |
+| presence | u3000-fail | 1 | 5 | 18.4 | 1.87 | 604 | 66.9 | 2.37e+05 | 1.3e+04 | 1.71e+05 | 8.1e+04 | 1.34e+03 | 100 | 33.5 | 55.7 | 8.42 | 1.83 | 0.011 | 0.0186 | 697 | 135 | 383 | 70.1 | 264 | 35.1 | 0.0219 | 0.0285 |
+| presence | u3000-fail | 2 | 5 | 18.9 | 1.85 | 621 | 72.6 | 2.33e+05 | 1.38e+04 | 1.4e+05 | 8.72e+03 | 1.32e+03 | 92.8 | 49.9 | 56.3 | 6.61 | 1.4 | 0.0164 | 0.0186 | 657 | 134 | 406 | 75 | 254 | 33.5 | 0.011 | 0.0186 |
+| presence | u3000-fail | 3 | 5 | 20 | 0.0181 | 660 | 11 | 3.17e+05 | 7.72e+04 | 1.28e+05 | 1.68e+03 | 1.5e+03 | 6.58 | 88.4 | 2.28 | 5.68 | 0.865 | 0.0919 | 0.0184 | 762 | 3.62 | 435 | 3.21 | 299 | 0.788 | 0 | 0 |
+| presence | u3000 | 1 | 5 | 20 | 0.0197 | 657 | 10.8 | 2.99e+05 | 9.11e+04 | 1.35e+05 | 2.03e+03 | 1.68e+03 | 527 | 0 | 0 | 7.29 | 5.08 | 0 | 0 | 925 | 393 | 412 | 9.47 | 341 | 143 | 0 | 0 |
+| presence | u3000 | 2 | 5 | 20 | 0.0196 | 661 | 0.608 | 2.73e+05 | 9.32e+04 | 1.35e+05 | 1.31e+03 | 1.52e+03 | 527 | 0 | 0 | 6.25 | 2.19 | 0 | 0 | 809 | 393 | 411 | 10.1 | 299 | 144 | 0 | 0 |
+| presence | u3000 | 3 | 5 | 20 | 0.0192 | 662 | 0.599 | 2.14e+05 | 2.47e+03 | 1.34e+05 | 1.38e+03 | 1.18e+03 | 5.19 | 0.0027 | 0.0075 | 10.9 | 1.47 | 0.0594 | 0.0551 | 570 | 2.96 | 405 | 2.63 | 208 | 0.659 | 0 | 0 |
+| presence | u6000 | 1 | 5 | 20 | 0.0169 | 665 | 0.592 | 4.85e+05 | 1.17e+05 | 1.87e+05 | 1.91e+03 | 2.51e+03 | 774 | 0 | 0 | 7.58 | 5.58 | 0 | 0 | 1.39e+03 | 589 | 615 | 26.5 | 509 | 211 | 0 | 0 |
+| presence | u6000 | 2 | 5 | 20 | 0.0174 | 661 | 11.5 | 4.5e+05 | 1.23e+05 | 1.89e+05 | 896 | 2.28e+03 | 781 | 0 | 0 | 6.14 | 2.05 | 0 | 0 | 1.21e+03 | 588 | 617 | 23.8 | 447 | 216 | 0 | 0 |
+| presence | u6000 | 3 | 5 | 20 | 0.0205 | 662 | 11.5 | 3.72e+05 | 7.71e+03 | 1.86e+05 | 994 | 1.77e+03 | 8.35 | 0.0027 | 0.0075 | 10.1 | 2.76 | 0.054 | 0.0628 | 854 | 2.33 | 611 | 4.96 | 310 | 1.86 | 0 | 0 |
 
 ## Counters
 | sweep | label | seeds | elections_per_min | elections_per_min_ci95 | election_mean_s | election_mean_s_ci95 | election_max_s | election_max_s_ci95 | elections_after_startup | elections_after_startup_ci95 | view_changes | view_changes_ci95 | election_msgs_per_election | election_msgs_per_election_ci95 | election_msgs_per_s | election_msgs_per_s_ci95 | claim_msgs_per_req | claim_msgs_per_req_ci95 | commit_msgs_per_req | commit_msgs_per_req_ci95 | competing_claim_rate | competing_claim_rate_ci95 | replan_rate | replan_rate_ci95 | injections | injections_ci95 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| presence | off | 5 | 0 | 0 | nan | nan | nan | nan | 0 | 0 | 0 | 0 | 0.8 | 2.22 | 0.0221 | 0.0614 | 2.02 | 0.002 | 1.47 | 0.0117 | 0.0595 | 0.00126 | 0.0673 | 0.00705 | 0 | 0 |
-| presence | u1500 | 5 | 0 | 0 | nan | nan | nan | nan | 0 | 0 | 0 | 0 | 2.2 | 2.54 | 0.0592 | 0.0684 | 1.93 | 0.00183 | 1.35 | 0.0115 | 0.0736 | 0.00111 | 0.0395 | 0.00778 | 0 | 0 |
-| presence | u3000-fail | 5 | 1.5 | 0.000165 | 0.0118 | 0.00118 | 0.0118 | 0.00118 | 1 | 0 | 2 | 0 | 4.6 | 0.68 | 0.124 | 0.0183 | 1.88 | 0.0125 | 1.25 | 0.0109 | 0.0716 | 0.00629 | 0.0257 | 0.00347 | 1 | 0 |
-| presence | u3000 | 5 | 0 | 0 | nan | nan | nan | nan | 0 | 0 | 0 | 0 | 2.2 | 2.54 | 0.0592 | 0.0684 | 1.88 | 0.00482 | 1.29 | 0.00769 | 0.0745 | 0.00374 | 0.0244 | 0.00379 | 0 | 0 |
-| presence | u6000 | 5 | 0 | 0 | nan | nan | nan | nan | 0 | 0 | 0 | 0 | 2.4 | 2.72 | 0.0645 | 0.0732 | 1.83 | 0.0102 | 1.25 | 0.00294 | 0.0736 | 0.00542 | 0.0124 | 0.00235 | 0 | 0 |
+| presence | off | 5 | 0 | 0 | nan | nan | nan | nan | 0 | 0 | 0 | 0 | 2 | 2.32 | 0.0553 | 0.0642 | 2.02 | 0.00447 | 1.47 | 0.0241 | 0.0593 | 0.00212 | 0.0661 | 0.0104 | 0 | 0 |
+| presence | u1500 | 5 | 0 | 0 | nan | nan | nan | nan | 0 | 0 | 0 | 0 | 2 | 2.32 | 0.0538 | 0.0625 | 1.93 | 0.00382 | 1.36 | 0.00739 | 0.0717 | 0.00219 | 0.0417 | 0.00591 | 0 | 0 |
+| presence | u3000-fail | 5 | 1.5 | 8.47e-05 | 0.0128 | 0.00131 | 0.0128 | 0.00131 | 1 | 0 | 2 | 0 | 4.4 | 0.68 | 0.118 | 0.0183 | 1.87 | 0.00798 | 1.25 | 0.00356 | 0.0682 | 0.00475 | 0.0267 | 0.00246 | 1 | 0 |
+| presence | u3000 | 5 | 0 | 0 | nan | nan | nan | nan | 0 | 0 | 0 | 0 | 2.4 | 1.88 | 0.0592 | 0.0549 | 1.87 | 0.00465 | 1.29 | 0.0019 | 0.0713 | 0.00268 | 0.024 | 0.00298 | 0 | 0 |
+| presence | u6000 | 5 | 0 | 0 | nan | nan | nan | nan | 0 | 0 | 0 | 0 | 2 | 2.32 | 0.0538 | 0.0625 | 1.82 | 0.00804 | 1.25 | 0.00714 | 0.0717 | 0.0038 | 0.0124 | 0.00282 | 0 | 0 |
 
 ## Health (worst run: events dropped, core-loop lag)
 | sweep | label | core_lag_max_ms_n1 | core_lag_p99_ms_n1 | core_lag_max_ms_n2 | core_lag_p99_ms_n2 | core_lag_max_ms_n3 | core_lag_p99_ms_n3 | node_events_dropped | client_events_dropped | client_dropped_arrivals | unresolved | unresolved_frac | busy_replies | overload_dropped_n1 | client_backlog_p50_n1 | overload_dropped_n2 | client_backlog_p50_n2 | overload_dropped_n3 | client_backlog_p50_n3 | client_cpu_pct_client1 | client_cpu_pct_client2 | client_cpu_pct_client3 | client_cpu_pct_max | client_send_dropped |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| presence | off | 4 | 3.29 | 5 | 3.58 | 8 | 4.4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3.42 | 3.42 | 3.42 | 3.42 | 0 |
-| presence | u1500 | 7 | 4.81 | 6 | 4.54 | 12 | 5.08 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3.9 | 3.89 | 3.89 | 3.9 | 0 |
-| presence | u3000-fail | 10 | 4.16 | 27 | 11.7 | 16 | 7.56 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4.68 | 4.68 | 4.68 | 4.68 | 0 |
-| presence | u3000 | 6 | 6 | 6 | 5.27 | 15 | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4.91 | 4.91 | 4.91 | 4.91 | 0 |
-| presence | u6000 | 8 | 8 | 10 | 6.35 | 21 | 9.3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6.87 | 6.88 | 6.88 | 6.88 | 0 |
+| presence | off | 7 | 5.58 | 7 | 7 | 8 | 5.56 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3.4 | 3.4 | 3.4 | 3.4 | 0 |
+| presence | u1500 | 6 | 6 | 9 | 6.08 | 12 | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4.06 | 4.07 | 4.07 | 4.07 | 0 |
+| presence | u3000-fail | 28 | 10.5 | 6 | 5.27 | 76 | 22.7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4.88 | 4.88 | 4.88 | 4.88 | 0 |
+| presence | u3000 | 8 | 7 | 7 | 6.27 | 16 | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 5.04 | 5.04 | 5.04 | 5.04 | 0 |
+| presence | u6000 | 8 | 5.81 | 8 | 5.54 | 20 | 8.38 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 7.22 | 7.22 | 7.22 | 7.22 | 0 |

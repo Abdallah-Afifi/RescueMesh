@@ -69,20 +69,20 @@ The outbox is also written to `client<m>-<p>.outbox.jsonl` beside the process's 
 - Demo step 8, "Offline peer" (`experiments/demo.sh`): one more client process per client machine goes offline for 15 s while the others keep writing, and its episode is narrated from its event log.
 - Replays and the cache's catch-up reads are logged with phase `reconcile`, so `analysis/analyze.py`'s latency and throughput leave them out.
 
-## Results (emulated lab, DL-087)
+## Results (emulated lab, DL-087, DL-092)
 
-Sweep `experiments/sweeps/offline.toml`, 5 seeds, 30 runs; summary `results/summary/offline/offline.md`, figure `results/summary/offline/offline-delay.png`.
+Sweep `experiments/sweeps/offline.toml`, 5 seeds, 30 runs, the final runs on the merged code; summary `results/summary/offline/offline.md`, figure `results/summary/offline/offline-delay.png`.
 
 | Configuration | Episodes | Reconciliation delay p50 / p95 | Replayed / episode | Fetched / episode |
 |---|---|---|---|---|
-| 5 s offline, 400 ops/s | 131 | 3.1 / 3.7 s | 233 | 5,563 |
-| 10 s offline, 400 ops/s | 100 | 6.3 / 7.1 s | 458 | 10,202 |
-| 20 s offline, 400 ops/s | 70 | 9.1 / 13.3 s | 713 | 16,249 |
-| 10 s offline, 200 ops/s | 108 | 2.6 / 3.1 s | 183 | 4,294 |
-| 10 s offline, 800 ops/s | 62 | 17.7 / 31.9 s | 1,512 | 32,525 |
+| 5 s offline, 400 ops/s | 129 | 3.1 / 3.7 s | 235 | 5,611 |
+| 10 s offline, 400 ops/s | 100 | 6.2 / 7.1 s | 458 | 10,211 |
+| 20 s offline, 400 ops/s | 70 | 9.1 / 13.5 s | 712 | 16,248 |
+| 10 s offline, 200 ops/s | 107 | 2.6 / 3.1 s | 185 | 4,335 |
+| 10 s offline, 800 ops/s | 61 | 19.0 / 32.1 s | 1,526 | 32,863 |
 
-- **Every episode reconciled.** All 571 did, with 0 writes stranded and none dropped as obsolete. 96–98% of reads made offline were answered from the cache.
-- **Conflicts by type.** 3,685 `concurrent_update`, counted over the window described above, so false positives are included. 356 `refused_on_replay`, all of them the planner's re-plan cap under contention ("resources kept changing; please retry"), which online clients also meet at these rates, not conflicts with offline changes.
+- **Every episode reconciled.** All 567 did, with 0 writes stranded and none dropped as obsolete. 97–98% of reads made offline were answered from the cache.
+- **Conflicts by type.** 3,668 `concurrent_update`, counted over the window described above, so false positives are included. 323 `refused_on_replay`, all of them the planner's re-plan cap under contention ("resources kept changing; please retry"), which online clients also meet at these rates, not conflicts with offline changes.
 - **The delay grows with the time offline,** since there is more to fetch and replay. It **grows steeply with the write rate:** the replay is serial, about one commit (11 ms in the lab) per write, so a process replays at most about 90 writes a second. At 800 ops/s it writes about 63 a second while reconnecting, close to that bound. Replaying different users in parallel, each in order, would remove most of this (not built).
 
 ## Events

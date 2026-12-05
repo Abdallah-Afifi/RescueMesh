@@ -88,21 +88,21 @@ Emulated lab (DL-077), sweep `experiments/sweeps/conflict.toml`, 5 seeds, 35 run
 
 | Configuration | Online refused: item held | Online planned again (stale) | Speculative into `Reconciling` | Speculative granted though changed | Claim latency p50 / p95 |
 |---|---|---|---|---|---|
-| 2 targets, half offline | 77% | 0.9% | 14% | 4% | 13.0 / 20.7 ms |
-| 8 targets, half offline | 61% | 1.0% | 26% | 8% | 13.0 / 20.7 ms |
-| 32 targets, half offline | 34% | 0.8% | 31% | 18% | 13.0 / 20.7 ms |
-| 8 targets, none offline | 73% | 0.9% | - | - | 12.9 / 20.7 ms |
-| 8 targets, all offline | 51% | 0.8% | 24% | 9% | 13.1 / 20.6 ms |
+| 2 targets, half offline | 77% | 0.9% | 12% | 3% | 12.9 / 20.6 ms |
+| 8 targets, half offline | 61% | 1.0% | 26% | 8% | 12.9 / 20.7 ms |
+| 32 targets, half offline | 34% | 0.7% | 31% | 18% | 13.0 / 20.6 ms |
+| 8 targets, none offline | 73% | 0.9% | - | - | 12.9 / 20.6 ms |
+| 8 targets, all offline | 51% | 0.8% | 23% | 8% | 13.0 / 20.6 ms |
 
 - **A claim costs one commit,** 13 ms at the median, however contended the item and however many claimants are offline.
 - **The race is rare and cheap.** Two claims planned against the same version, with the second planned again, are about 1% of online claims. Most refusals are of items already held when the claim was planned, by an earlier lease or, for a resource, an incident's assignment (the targets are ordinary offers, and the refusal does not say which): users claim what looked free in a cache up to 2 s old. Either way the claim is refused, with no conflict state.
 - **Conflicts by type.** With more targets, contention is lower: fewer online claims are refused, and more claims made offline are granted although their item changed (reconciled automatically).
-  - About a quarter of speculative claims, 14–31%, met a lease they could not have seen and moved into `Reconciling`.
+  - About a quarter of speculative claims, 12–31%, met a lease they could not have seen and moved into `Reconciling`.
   - The rest were refused, because what they had seen, assignments or a pair held the item, or because the item was no longer claimable.
   - With 2 targets, more claims found the item already in a pair, which a third claimant may not join.
-- **Time in `Reconciling`.** 7,650 pairs:
-  - 65% left by the owner's decision, at a median of 2.3–2.9 s: the owners' 2 s period plus the cache's 2 s sync, which a real owner would replace with a notification.
-  - 32% ended at expiry, at a median of 4.1–6.7 s, since the later lease ends with the earlier one. Owners cannot decide while offline: 40% of pairs ended this way when every process went offline.
+- **Time in `Reconciling`.** 7,463 pairs:
+  - 65% left by the owner's decision, at a median of 2.4–3.0 s: the owners' 2 s period plus the cache's 2 s sync, which a real owner would replace with a notification.
+  - 32% ended at expiry, at a median of 2.8–6.8 s, since the later lease ends with the earlier one. Owners cannot decide while offline: 42% of pairs ended this way when every process went offline.
   - 3% ended by a release.
 - **Safety** is shown by the tests, not by the sweep. They check after every commit that no unit is given twice, including over 60 random interleavings (Section 5). The sweep does not check the nodes' state.
 
