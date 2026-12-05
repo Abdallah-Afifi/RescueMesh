@@ -1,5 +1,7 @@
 # RescueMesh — Phase 2 report: discovery, P2P operation and offline reconciliation
 
+> **The submitted Phase 2 report is `docs/phase2/104_phase2_report.pdf`** (source `104_phase2_report.md`, Word `104_phase2_report.docx`). This file is the integration draft it grew from, kept for the record.
+
 CSCE 4411 term project, Phase 2 (due 5 December 2026). This report covers what Phase 2 added to the Phase 1 cloud: the replicated discovery and presence service, direct peer-to-peer communication with bounded dissemination, offline operation and reconciliation, and leases with conflict handling. It covers how these were integrated into one system and how they were measured. The Phase 1 report still describes the election, load balancing and fault tolerance; this report refers to it where Phase 2 builds on them.
 
 **Sources.** Every decision is in `docs/design-log.md` (DL-078 to DL-092). The workstream documents give details:
@@ -242,9 +244,9 @@ Peer dissemination was also measured on loopback with up to 64 processes (`rm-pe
 
 | Configuration | Online refused: item held | Online planned again (stale) | Speculative into `Reconciling` | Speculative granted though changed | Claim latency p50 / p95 |
 |---|---|---|---|---|---|
-| 2 targets, half offline | 77% | 0.9% | 12% | 3% | 12.9 / 20.6 ms |
+| 2 targets, half offline | 76% | 0.9% | 12% | 3% | 12.9 / 20.6 ms |
 | 8 targets, half offline | 61% | 1.0% | 26% | 8% | 12.9 / 20.7 ms |
-| 32 targets, half offline | 34% | 0.7% | 31% | 18% | 13.0 / 20.6 ms |
+| 32 targets, half offline | 34% | 0.7% | 30% | 18% | 13.0 / 20.6 ms |
 | 8 targets, none offline | 73% | 0.9% | - | - | 12.9 / 20.6 ms |
 | 8 targets, all offline | 51% | 0.8% | 23% | 8% | 13.0 / 20.6 ms |
 

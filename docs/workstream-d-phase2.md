@@ -112,9 +112,9 @@ The client learns of the refusal on reconnection, as a `speculative_refused` con
 
 | Configuration | Online refused: item held | Online planned again (stale) | Speculative into `Reconciling` | Speculative granted though changed | Claim latency p50 / p95 |
 |---|---|---|---|---|---|
-| 2 targets, half offline | 77% | 0.9% | 12% | 3% | 12.9 / 20.6 ms |
+| 2 targets, half offline | 76% | 0.9% | 12% | 3% | 12.9 / 20.6 ms |
 | 8 targets, half offline | 61% | 1.0% | 26% | 8% | 12.9 / 20.7 ms |
-| 32 targets, half offline | 34% | 0.7% | 31% | 18% | 13.0 / 20.6 ms |
+| 32 targets, half offline | 34% | 0.7% | 30% | 18% | 13.0 / 20.6 ms |
 | 8 targets, none offline | 73% | 0.9% | - | - | 12.9 / 20.6 ms |
 | 8 targets, all offline | 51% | 0.8% | 23% | 8% | 13.0 / 20.6 ms |
 
