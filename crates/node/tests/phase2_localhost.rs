@@ -28,8 +28,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 fn config(test_no: u16) -> Config {
-    // Distinct ports per test and process, away from runtime_localhost's.
-    let base = 33_000 + (std::process::id() % 300) as u16 * 40 + test_no * 8;
+    // Distinct ports per test and process, below runtime_localhost's and
+    // below Linux's ephemeral range (32768 and up), where a client's
+    // outgoing connection in a parallel test could take a node's port.
+    let base = 9_000 + (std::process::id() % 290) as u16 * 40 + test_no * 8;
     Config {
         run: RunCfg {
             run_id: format!("p2-{test_no}"),
