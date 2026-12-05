@@ -23,7 +23,9 @@
 //!    the cloud refuses (the resource expired meanwhile, say) is a
 //!    `refused_on_replay` conflict. An entry whose TTL ran out before it
 //!    could be replayed is obsolete and dropped;
-//! 4. catch up again, to include the replayed writes, and go online.
+//! 4. go online once the outbox is empty (under its lock, so no new write
+//!    overtakes an older one), then catch up again to include the replayed
+//!    writes (`Middleware::reconnect`).
 //!
 //! The request's sequence number stays outstanding while it is queued, so
 //! `ackedUpTo` waits for it and the nodes keep its request-table row until

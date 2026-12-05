@@ -88,16 +88,16 @@ Emulated lab (DL-077), sweep `experiments/sweeps/conflict.toml`, 5 seeds, 35 run
 
 | Configuration | Online refused: item held | Online planned again (stale) | Speculative into `Reconciling` | Speculative granted though changed | Claim latency p50 / p95 |
 |---|---|---|---|---|---|
-| 2 targets, half offline | 77% | 0.9% | 12% | 3% | 12.9 / 20.6 ms |
+| 2 targets, half offline | 76% | 0.9% | 12% | 3% | 12.9 / 20.6 ms |
 | 8 targets, half offline | 61% | 1.0% | 26% | 8% | 12.9 / 20.7 ms |
-| 32 targets, half offline | 34% | 0.7% | 31% | 18% | 13.0 / 20.6 ms |
+| 32 targets, half offline | 34% | 0.7% | 30% | 18% | 13.0 / 20.6 ms |
 | 8 targets, none offline | 73% | 0.9% | - | - | 12.9 / 20.6 ms |
 | 8 targets, all offline | 51% | 0.8% | 23% | 8% | 13.0 / 20.6 ms |
 
 - **A claim costs one commit,** 13 ms at the median, however contended the item and however many claimants are offline.
 - **The race is rare and cheap.** Two claims planned against the same version, with the second planned again, are about 1% of online claims. Most refusals are of items already held when the claim was planned, by an earlier lease or, for a resource, an incident's assignment (the targets are ordinary offers, and the refusal does not say which): users claim what looked free in a cache up to 2 s old. Either way the claim is refused, with no conflict state.
 - **Conflicts by type.** With more targets, contention is lower: fewer online claims are refused, and more claims made offline are granted although their item changed (reconciled automatically).
-  - About a quarter of speculative claims, 12–31%, met a lease they could not have seen and moved into `Reconciling`.
+  - About a quarter of speculative claims, 12–30%, met a lease they could not have seen and moved into `Reconciling`.
   - The rest were refused, because what they had seen, assignments or a pair held the item, or because the item was no longer claimable.
   - With 2 targets, more claims found the item already in a pair, which a third claimant may not join.
 - **Time in `Reconciling`.** 7,463 pairs:
