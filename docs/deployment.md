@@ -295,6 +295,10 @@ The timetable depends on this file, so all six must have the same one. `lab_run.
 2. A short calibration session (`clients.toml` and `latency.toml` with `--seeds 1`) to find where these machines saturate. Adjust the load levels in the sweep files, then commit and pull.
 3. The report's sweeps, as long sessions: `check` prints the end time of each timetable.
 
+### The demo UI
+
+`experiments/ui/server.py` serves a web page for the same nine scenarios, with a button for each and live views of the nodes (role, status, view, plans per second, CPU, queue), the directory answers and hashes, the P2P exchange, the offline client's reconciliation and the conflicting claim (DL-093). It sends the same commands as `demo.sh`. Run it on the presenting computer and open port 8088; see `experiments/ui/README.md` for the four ways to run it and a click-by-click runbook. `demo.sh` remains the terminal fallback.
+
 ### The demo without ssh
 
 On each machine, in a terminal (Ctrl-C stops it):
@@ -310,4 +314,4 @@ Then, on the presenting computer:
 experiments/demo.sh --attach --config config/lab.toml --pause --knob-threads 20
 ```
 
-That computer can be your laptop, if `nc -vz <cloud ip> 7000` works from it, or any lab machine; the demo needs only Python 3.11+, no packages. It watches the cluster and drives scenarios 1–4 with `rm-ctl`. For scenario 5, it tells you to restart the three cloud roles with `--auto-inject`. For scenario 6, it tells you to restart the three client roles with `--presence`, so their users register in the directory. In attach mode, the load burst of scenario 1 is skipped, because only the client machines can start load.
+That computer can be your laptop, if `nc -vz <cloud ip> 7000` works from it, or any lab machine; the demo needs only Python 3.11+, no packages. It watches the cluster and drives scenarios 1–4 with `rm-ctl`. For scenario 5, it tells you to restart the three cloud roles with `--auto-inject`. For scenario 6, it tells you to restart the three client roles with `--presence`, so their users register in the directory. In attach mode, the load burst of scenario 1 is skipped, because only the client machines can start load. The demo UI (`python3 experiments/ui/server.py --attach --config config/lab.toml --host 0.0.0.0`) attaches the same way; it runs the burst and the Phase 2 steps from the presenting computer itself, which then needs the release binaries.

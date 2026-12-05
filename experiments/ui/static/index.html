@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RescueMesh live demo</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">◆</span> RescueMesh <span class="sub">live demo · Group 104</span></div>
+  <div class="cluster-pill" id="clusterPill">connecting…</div>
+  <div class="conn" id="conn" title="connection to the UI server"><span class="dot"></span><span id="connText">offline</span></div>
+</header>
+<nav class="tabs" id="tabs">
+  <button data-tab="cloud" class="active"><b>1–5</b> Cloud: load, failure, recovery</button>
+  <button data-tab="discovery"><b>6</b> Peer discovery</button>
+  <button data-tab="p2p"><b>7</b> Direct P2P</button>
+  <button data-tab="offline"><b>8</b> Offline peer</button>
+  <button data-tab="conflict"><b>9</b> Conflicting claim</button>
+  <button data-tab="results"><b>★</b> Scale &amp; stress results</button>
+</nav>
+
+<main>
+<!-- ============================================================ CLOUD -->
+<section class="tab active" id="tab-cloud">
+  <div class="intro">Every request goes to all three nodes; the nodes elect its executor from their load scores (MWBE).
+    The coordinator orders committed results in the replicated log. Silence a node and watch the others detect it,
+    form a new view, and the node rejoin as <i>SYNCING</i> before it takes work again.</div>
+  <div class="controls">
+    <div class="group managed-only">
+      <button class="primary" data-act="start">Start cluster</button>
+      <button data-act="stop" class="danger">Stop</button>
+      <label>base load <input id="baseRate" type="number" value="150" min="10" step="10"> req/s</label>
+      <button data-act="base_load">Set base load</button>
+    </div>
+    <div class="group">
+      <span class="glabel">1 Normal operation</span>
+      <button data-act="burst">Burst +600 req/s for 10 s</button>
+    </div>
+    <div class="group">
+      <span class="glabel">2 Load imbalance</span>
+      <label>node <select id="knobNode"><option>1</option><option selected>2</option><option>3</option></select></label>
+      <label><input id="knobThreads" type="number" value="16" min="1" max="64"> threads</label>
+      <button data-act="knob_on">Burner on</button><button data-act="knob_off">off</button>
+    </div>
+    <div class="group">
+      <span class="glabel">3–4 Failure &amp; recovery</span>
+      <select id="silTarget"><option value="coordinator">the coordinator</option><option value="rank1">the rank-1 node</option>
+        <option value="1">node 1</option><option value="2">node 2</option><option value="3">node 3</option></select>
+      <select id="silMs"><option value="10000">10 s</option><option value="15000" selected>15 s</option><option value="20000">20 s</option></select>
+      <button class="warn" data-act="silence">Silence</button>
+    </div>
+    <div class="group attached-only note">
+      <span class="glabel">In the lab</span>
+      <span>The nodes and the base load run on each machine (<code>lab_run.py demo --role …</code>).
+        Step 5: restart the cloud roles with <code>--auto-inject</code>, then watch this page.</span>
+    </div>
+    <div class="group managed-only">
+      <span class="glabel">5 Automatic injection</span>
+      <button data-act="start_auto">Restart with auto-injection</button>
+      <button data-act="start">Restart without</button>
+    </div>
+  </div>
+  <div class="nodes" id="nodes"></div>
+  <div class="row">
+    <div class="card grow">
+      <div class="card-h">Plans executed per second, per node <span class="hint">(the elected executor of each request)</span></div>
+      <canvas id="chart" height="230"></canvas>
+      <div class="legend" id="legend"></div>
+    </div>
+    <div class="card feed-card">
+      <div class="card-h">What the cluster did</div>
+      <ul class="feed" id="feed"></ul>
+    </div>
+  </div>
+  <details class="log-box"><summary>Command output</summary><pre class="log" data-log="cloud"></pre></details>
+</section>
+
+<!-- ============================================================ DISCOVERY -->
+<section class="tab" id="tab-discovery">
+  <div class="intro">Users register their role, zone, peer endpoint and capabilities in the Discovery Service. Every
+    registration, refresh and move is a committed write in the replicated log, so all three nodes hold the same
+    directory. Ask every node the same question and compare; then compare the whole directories by hash.</div>
+  <div class="controls">
+    <div class="group">
+      <span class="glabel">Users</span>
+      <button class="primary" data-act="users">Register 1,000 users</button>
+      <button data-act="users_stop">Stop them</button>
+    </div>
+    <div class="group">
+      <span class="glabel">Ask every node</span>
+      <label>zone <input id="qZone" type="number" min="0" max="63" value="3"></label>
+      <label>capability <select id="qCap"><option value="">any</option><option>medic</option><option>technician</option>
+        <option>security_officer</option><option>vehicle</option><option>generator</option><option>first_aid_kit</option>
+        <option>volunteer</option></select></label>
+      <label><input id="qAnyZone" type="checkbox"> any zone</label>
+      <button class="primary" data-act="find">Ask</button>
+    </div>
+    <div class="group">
+      <span class="glabel">Whole directory</span>
+      <button data-act="directory">Compare hashes</button>
+    </div>
+  </div>
+  <div class="verdict" id="findVerdict">Register users, then ask a question.</div>
+  <div class="cols3" id="findCols"></div>
+  <div class="card-h spaced">The whole directory on each node</div>
+  <div class="verdict" id="dirVerdict">—</div>
+  <div class="cols3" id="dirCols"></div>
+  <details class="log-box"><summary>Command output</summary><pre class="log" data-log="discovery"></pre></details>
+</section>
+
+<!-- ============================================================ P2P -->
+<section class="tab" id="tab-p2p">
+  <div class="intro">Two client processes register their peer listeners in the directory. One asks the directory who is
+    in its zone — the <b>only</b> cloud traffic of the exchange. From then on they talk directly: incident summaries
+    with a photo, a resource offer, an acknowledgment back. One goes offline; the other holds what it publishes and
+    delivers it on return.</div>
+  <div class="controls">
+    <div class="group"><button class="primary" data-act="p2p">Run the exchange</button></div>
+  </div>
+  <div class="row">
+    <div class="card grow"><svg id="p2pScene" viewBox="0 0 900 470" class="scene"></svg></div>
+    <div class="card side">
+      <div class="stat"><div class="k">Incident summaries delivered</div><div class="v" id="p2pDelivered">0 / 20</div></div>
+      <div class="stat"><div class="k">Median delivery latency</div><div class="v" id="p2pLatency">—</div></div>
+      <div class="stat good"><div class="k">Bytes between the peers</div><div class="v" id="p2pPeer">0</div></div>
+      <div class="stat zero"><div class="k">Bytes of it through the cloud</div><div class="v" id="p2pCloud">0</div></div>
+      <div class="stat"><div class="k">Updates held for an offline peer</div><div class="v" id="p2pHeld">0</div></div>
+      <ol class="steps" id="p2pSteps">
+        <li>Register in the directory</li><li>Discover the zone (via the cloud)</li><li>20 summaries, directly</li>
+        <li>Resource offer, directly</li><li>Acknowledgment back</li><li>B offline: A holds</li><li>B back: held update delivered</li>
+      </ol>
+    </div>
+  </div>
+  <details class="log-box" open><summary>Narration</summary><pre class="log" data-log="p2p"></pre></details>
+</section>
+
+<!-- ============================================================ OFFLINE -->
+<section class="tab" id="tab-offline">
+  <div class="intro">A client process loses its link while everyone else keeps writing. Offline, its writes join a
+    local outbox under their own request ids, and its reads are answered from its cache. Back online it catches up,
+    reports updates that crossed changes made in the cloud, replays its outbox in order (idempotent), goes online so
+    peers deliver what they held, and catches up again.</div>
+  <div class="controls">
+    <div class="group">
+      <label>offline for <select id="offSecs"><option value="10">10 s</option><option value="15" selected>15 s</option><option value="20">20 s</option></select></label>
+      <button class="primary" data-act="offline">Disconnect a client</button>
+    </div>
+  </div>
+  <div class="row">
+    <div class="card proc" id="offProc">
+      <div class="proc-name">client process —</div>
+      <div class="link-state" id="offLink">waiting</div>
+      <div class="proc-stats">
+        <div><span id="offQueued">0</span><small>writes queued while offline</small></div>
+        <div><span id="offReads">0 / 0</span><small>reads answered from the cache</small></div>
+        <div><span id="offTimer">0.0 s</span><small>offline for</small></div>
+      </div>
+    </div>
+    <div class="card grow">
+      <div class="card-h">Meanwhile the cloud keeps committing <span class="hint">(log position of the coordinator)</span></div>
+      <div class="big-num" id="offCommit">—</div>
+      <div class="card-h spaced">Reconciliation, in this order</div>
+      <ol class="recon" id="recon">
+        <li data-k="catchup"><b>Catch up</b><span>changes fetched from the cloud</span><em></em></li>
+        <li data-k="detect"><b>Detect conflicts</b><span>queued updates that crossed a cloud change</span><em></em></li>
+        <li data-k="replay"><b>Replay the outbox</b><span>in order, original request ids</span><em></em></li>
+        <li data-k="online"><b>Go online</b><span>peers deliver what they held</span><em></em></li>
+        <li data-k="again"><b>Catch up again</b><span>the replayed writes and anything new</span><em></em></li>
+      </ol>
+      <div class="verdict" id="offVerdict">—</div>
+    </div>
+  </div>
+  <div class="card"><div class="card-h">Conflicts reported</div><ul class="feed small" id="offConflicts"></ul></div>
+  <details class="log-box"><summary>Command output</summary><pre class="log" data-log="offline"></pre></details>
+</section>
+
+<!-- ============================================================ CONFLICT -->
+<section class="tab" id="tab-conflict">
+  <div class="intro">Two clients claim the same generator, one of them while offline. Online, the first committed claim
+    wins and a second is refused at once. The offline claim is queued as a labelled <i>speculative</i> claim carrying
+    the version it last saw; on reconnection the units are taken, so instead of giving them twice the generator moves
+    into <b>Reconciling</b>, with both claimants visible to every client, until the owner decides.</div>
+  <div class="controls"><div class="group"><button class="primary" data-act="conflict">Run the conflicting claim</button></div></div>
+  <div class="row">
+    <div class="card grow">
+      <div class="resource" id="resCard">
+        <div class="res-title">Generator <span id="resId">—</span></div>
+        <div class="res-state" id="resState">—</div>
+        <div class="units" id="resUnits"></div>
+      </div>
+      <div class="clients" id="clients">
+        <div class="client" data-who="owner"><div class="cn">Owner</div><div class="cs">—</div></div>
+        <div class="client" data-who="A"><div class="cn">A <small>offline client</small></div><div class="cs">—</div></div>
+        <div class="client" data-who="B"><div class="cn">B <small>online</small></div><div class="cs">—</div></div>
+        <div class="client" data-who="C"><div class="cn">C <small>online</small></div><div class="cs">—</div></div>
+      </div>
+    </div>
+    <div class="card side">
+      <div class="card-h">Claims on the generator, as any client sees them</div>
+      <div id="leases" class="leases">—</div>
+    </div>
+  </div>
+  <details class="log-box" open><summary>Narration</summary><pre class="log" data-log="conflict"></pre></details>
+</section>
+
+<!-- ============================================================ RESULTS -->
+<section class="tab" id="tab-results">
+  <div class="intro">Scale/stress: 150 automated runs of the five Phase 2 sweeps (5 seeds each), every Phase 2 workload
+    at 200–1,000 ops/s, with a coordinator failure. Full analysis in the report, Section 14.</div>
+  <div class="kpis">
+    <div class="kpi"><b>474,000</b><span>presence entries applied identically on all 3 nodes</span></div>
+    <div class="kpi"><b>0</b><span>duplicate deliveries in ~609,000 peer updates</span></div>
+    <div class="kpi"><b>567 / 567</b><span>offline episodes reconciled, 0 writes lost</span></div>
+    <div class="kpi"><b>13 ms</b><span>median claim latency; ~1% of claims raced</span></div>
+    <div class="kpi"><b>0.6–0.7 s</b><span>failover with every workload running</span></div>
+  </div>
+  <div class="figs">
+    <figure><img src="/files/docs/phase2/figs/fig14_presence.png" alt=""><figcaption>Presence costs incident processing nothing measurable (0–6,000 users).</figcaption></figure>
+    <figure class="wide"><img src="/files/docs/phase2/figs/fig14_p2p.png" alt=""><figcaption>P2P: delivery ratio, copies per delivery and p99 latency per configuration.</figcaption></figure>
+    <figure><img src="/files/docs/phase2/figs/fig14_offline.png" alt=""><figcaption>Reconciliation delay against time offline and write rate.</figcaption></figure>
+    <figure><img src="/files/docs/phase2/figs/fig14_conflict.png" alt=""><figcaption>Claim outcomes against contention and processes offline.</figcaption></figure>
+    <figure class="wide"><img src="/files/docs/phase2/figs/fig14_integrated_timeline.png" alt=""><figcaption>Integrated run at 500 ops/s: the coordinator silenced at 0 s; p99 back in band within a second.</figcaption></figure>
+  </div>
+</section>
+</main>
+
+<div class="toast" id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

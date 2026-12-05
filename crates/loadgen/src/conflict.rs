@@ -13,11 +13,13 @@
 //! 5. the owner resolves for the earlier claim, and the generator leaves
 //!    `Reconciling`.
 
+use crate::ui_event;
 use client::offline::OfflineManager;
 use client::{Client, EventLog, Middleware, SubmitError, fresh_incarnation, item_name, now_ms};
 use proto::config::Config;
 use proto::event::EventKind;
 use proto::{ClaimItem, ClientId, Lease, Op, OpResult, Query, ResourceKind, ZoneId};
+use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,6 +32,16 @@ pub struct ConflictArgs {
 
 fn say(t0: u64, what: &str) {
     println!("[{:5.1} s] {what}", (now_ms() - t0) as f64 / 1000.0);
+}
+
+fn lease_json(l: &Lease) -> serde_json::Value {
+    json!({
+        "id": l.id.to_string(),
+        "client": l.client.to_string(),
+        "units": l.units,
+        "speculative": l.speculative(),
+        "reconciling_with": l.reconciling_with.map(|r| r.to_string()),
+    })
 }
 
 fn show(l: &Lease) -> String {
@@ -136,6 +148,11 @@ pub async fn run(args: ConflictArgs) -> Result<(), String> {
             generator.available
         ),
     );
+    ui_event(
+        json!({"ev": "offer", "owner": owner.id().to_string(), "resource": generator.id.to_string(),
+        "zone": zone, "units": generator.available, "a": a.id().to_string(), "b": b.id().to_string(),
+        "c": c.id().to_string()}),
+    );
     tokio::time::sleep(Duration::from_millis(500)).await;
     mw_a.sync_cache(&reader).await.map_err(err)?;
     let seen = m.with_cache(|c| c.version_of(generator.id));
@@ -147,10 +164,12 @@ pub async fn run(args: ConflictArgs) -> Result<(), String> {
             seen.map_or("?".into(), |s| s.0.to_string())
         ),
     );
+    ui_event(json!({"ev": "cached", "who": "A", "version": seen.map(|s| s.0)}));
 
     // 2. A goes offline and claims.
     mw_a.go_offline();
     say(t0, "A's link goes DOWN");
+    ui_event(json!({"ev": "offline", "who": "A"}));
     let claim = |units| Op::ClaimResource {
         resource: generator.id,
         units,
@@ -158,12 +177,18 @@ pub async fn run(args: ConflictArgs) -> Result<(), String> {
         seen_version: None,
     };
     match a.submit(claim(1)).await {
-        Err(SubmitError::QueuedOffline { req }) => say(
-            t0,
-            &format!(
-                "A claims 1 unit offline: queued as speculative claim {req}, labelled as such"
-            ),
-        ),
+        Err(SubmitError::QueuedOffline { req }) => {
+            say(
+                t0,
+                &format!(
+                    "A claims 1 unit offline: queued as speculative claim {req}, labelled as such"
+                ),
+            );
+            ui_event(
+                json!({"ev": "claim", "who": "A", "units": 1, "result": "queued",
+                "speculative": true, "req": req.to_string()}),
+            );
+        }
         other => return Err(format!("A's claim was not queued: {other:?}")),
     }
 
@@ -186,18 +211,28 @@ pub async fn run(args: ConflictArgs) -> Result<(), String> {
                     show(&l)
                 ),
             );
+            ui_event(
+                json!({"ev": "claim", "who": "B", "units": free, "result": "granted",
+                "lease": lease_json(&l)}),
+            );
             l
         }
         other => return Err(format!("B's claim was not granted: {other:?}")),
     };
     match c.submit(claim(1)).await.map_err(err)?.result {
-        OpResult::Refused(why) => say(
-            t0,
-            &format!(
-                "C {} claims 1 unit online: REFUSED ({why}): first committed claim wins",
-                c.id()
-            ),
-        ),
+        OpResult::Refused(why) => {
+            say(
+                t0,
+                &format!(
+                    "C {} claims 1 unit online: REFUSED ({why}): first committed claim wins",
+                    c.id()
+                ),
+            );
+            ui_event(
+                json!({"ev": "claim", "who": "C", "units": 1, "result": "refused",
+                "reason": why.to_string()}),
+            );
+        }
         other => say(t0, &format!("C's claim: {other:?}")),
     }
 
@@ -207,6 +242,7 @@ pub async fn run(args: ConflictArgs) -> Result<(), String> {
         t0,
         "A's link comes back UP: catch up, replay the outbox, catch up again",
     );
+    ui_event(json!({"ev": "online", "who": "A"}));
     let st = mw_a.reconnect(&reader).await.map_err(err)?;
     let since = now_ms();
     say(
@@ -215,6 +251,10 @@ pub async fn run(args: ConflictArgs) -> Result<(), String> {
             "A reconciled in {} ms: {} replayed, {} claim(s) moved into Reconciling, {} refused",
             st.delay_ms, st.replayed, st.claims_reconciling, st.claims_refused
         ),
+    );
+    ui_event(
+        json!({"ev": "reconciled", "who": "A", "delay_ms": st.delay_ms, "replayed": st.replayed,
+        "reconciling": st.claims_reconciling, "refused": st.claims_refused}),
     );
     // Reads are answered from a node's applied state (DL-019): wait until
     // the node that answers has applied the replay.
@@ -233,6 +273,7 @@ pub async fn run(args: ConflictArgs) -> Result<(), String> {
     for l in &pair {
         println!("           {}", show(l));
     }
+    ui_event(json!({"ev": "claims", "leases": pair.iter().map(lease_json).collect::<Vec<_>>()}));
     let Some(a_lease) = pair.iter().find(|l| l.reconciling_with == Some(b_lease.id)) else {
         return Err("A's claim did not reach Reconciling".into());
     };
@@ -252,6 +293,10 @@ pub async fn run(args: ConflictArgs) -> Result<(), String> {
                     "the owner resolves for the earlier claim, B's; it was in Reconciling for {ms} ms"
                 ),
             );
+            ui_event(
+                json!({"ev": "resolved", "keep": kept.id.to_string(), "drop": a_lease.id.to_string(),
+                "ms": ms}),
+            );
             log.emit(
                 log.event(EventKind::LeaseResolved)
                     .field("item", item_name(item))
@@ -269,10 +314,14 @@ pub async fn run(args: ConflictArgs) -> Result<(), String> {
             for l in &left {
                 println!("           {}", show(l));
             }
+            ui_event(
+                json!({"ev": "claims", "leases": left.iter().map(lease_json).collect::<Vec<_>>()}),
+            );
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    ui_event(json!({"ev": "done"}));
     mw_a.shutdown();
     mw.shutdown();
     log.finish();

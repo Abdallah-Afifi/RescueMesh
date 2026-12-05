@@ -6,6 +6,9 @@
 #   experiments/docker/lab.sh build        # the image (release build inside, a few minutes)
 #   experiments/docker/lab.sh up           # network, ssh key, the seven containers
 #   experiments/docker/lab.sh ctl ARGS...  # a command in the controller, e.g. a sweep
+#   experiments/docker/lab.sh ctl python3 experiments/ui/server.py --machines experiments/machines.docker.toml \
+#       --base-config config/docker.toml --host 0.0.0.0   # the demo UI, on http://localhost:8088
+#                                          (UI_PORT=N lab.sh up publishes it on port N instead)
 #   experiments/docker/lab.sh down         # remove the containers and the network
 #
 # Results land in this checkout's results/ (mounted into the controller).
@@ -37,7 +40,7 @@ case "${1:-}" in
     [ -f "$KEYS/id_ed25519" ] || ssh-keygen -q -t ed25519 -N "" -f "$KEYS/id_ed25519"
     for i in 1 2 3; do start "cloud$i" "172.30.0.1$i" "$CLOUD_CPUS" "$NETEM"; done
     for i in 1 2 3; do start "client$i" "172.30.0.2$i" "$CLIENT_CPUS" "$NETEM"; done
-    start controller 172.30.0.30 1 "" -v "$PWD/results:/root/RescueMesh/results"
+    start controller 172.30.0.30 1 "" -v "$PWD/results:/root/RescueMesh/results" -p "127.0.0.1:${UI_PORT:-8088}:8088"
     sleep 2
     docker exec controller sh -c 'for h in 11 12 13 21 22 23; do ssh -o BatchMode=yes root@172.30.0.$h hostname || exit 1; done' \
       && echo "ssh from the controller to all six: ok" ;;
