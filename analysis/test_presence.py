@@ -1,5 +1,6 @@
 """Tests for analysis/presence.py on a synthetic run folder."""
 
+import csv
 import json
 import sys
 import tempfile
@@ -19,7 +20,7 @@ def make_run(root: Path, name: str, mismatch: bool = False, silence: bool = Fals
     run = root / name
     run.mkdir()
     (run / "meta.json").write_text(json.dumps(
-        {"label": "u10", "series": "presence", "x": 10, "seed": 1, "concurrent_users": 10}))
+        {"label": "u10", "series": "presence, a", "x": 10, "seed": 1, "concurrent_users": 10}))
     client = []
     for i in range(10):
         t = 100 * S + i * S
@@ -100,5 +101,8 @@ def test_the_command_writes_its_tables():
         out = Path(d) / "out"
         assert presence.main([str(raw), "--out", str(out)]) == 0
         md = (out / "presence.md").read_text()
-        assert "| presence | 10 | 2 |" in md
+        assert "| presence, a | 10 | 2 |" in md
         assert (out / "presence-runs.csv").read_text().count("\n") == 3
+        # A series with a comma stays one field (a real CSV reader).
+        with open(out / "presence-runs.csv", newline="") as f:
+            assert {r["series"] for r in csv.DictReader(f)} == {"presence, a"}

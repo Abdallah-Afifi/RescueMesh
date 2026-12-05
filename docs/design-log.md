@@ -1301,7 +1301,36 @@ Entries DL-066 to DL-070 record the fixes from the pre-deployment review of 2026
   - **The resend on a fresh hello reset the failure timer,** delaying Down for a peer that answers hellos but never acknowledges. It now resends without touching the timer.
   - **The demo** now checks that B is in the directory's answer, and says the cloud bytes it shows are presence refreshes.
   - **Tests:** `crates/loadgen/tests/p2p.rs` runs two workers with `--p2p` against three real nodes. They exchange incident summaries, resource offers and acknowledgments, and no node logs a peer event.
-- **Measurements:** `experiments/sweeps/p2p.toml` and `analysis/phase2_p2p.py`; the lab results are to come, from the final runs on the merged code.
+- **Measurements:** `experiments/sweeps/p2p.toml` and `analysis/phase2_p2p.py`; the lab results are in DL-092, from the final runs on the merged code.
   - `f` and `h` vary together, and `f` alone at 24 processes. The loopback sweep (`results/summary/p2p/`) varies `h` alone.
   - Runs with the peer layer also make discovery reads, up to one per zone every 2 s per process. These count as client requests at the nodes, so the nodes' bytes per request show the direction, not an exact zero. The direct evidence that peer payloads never reach the nodes is that no node logs a peer event (`crates/loadgen/tests/p2p.rs`), and the nodes' counters in `crates/peer/tests/cloud.rs`.
 
+
+## DL-092. Final Phase 2 measurements on the merged code
+
+- Date: 2026-12-05. Status: agreed (A). Phase 2 plan, "Planned sweeps"; the measurements of DL-086, DL-087, DL-090 and DL-091.
+- **Runs.** Every Phase 2 sweep was run again once all five workstreams were merged:
+  - presence (25 runs), offline (30), conflict (35), P2P (45) and integrated (15): 150 runs, none failed or rerun;
+  - in the emulated lab (DL-077: three cloud and three client containers with 3 CPUs each, the lab's 3.3 ms round trip), on an otherwise idle host;
+  - at commit `019682d`, the tree of `main` at `8528bc6`, the same in every run's `meta.json`.
+
+  The earlier raw runs of these sweeps were set aside, not mixed in. Every summary under `results/summary/` for these sweeps was regenerated: `presence/`, `presence-phase1/`, `offline/`, `conflict/`, `p2p-lab/` (new), and `integrated/`, `integrated-directory/`, `integrated-p2p/`, `integrated-offline/`, `integrated-claims/` (new). The report (Sections 9 and 10) and the workstream documents now quote these runs.
+- **Same as before, within noise:** presence (DL-086), offline operation (DL-087) and claims (DL-090). The differences are small:
+  - presence failover 0.7 s (± 0.3) against 0.5 s, still close to Phase 1's 0.5–0.67 s;
+  - 567 offline episodes against 571, all reconciled, with 323 replays refused against 356; every refusal was still the planner's re-plan cap;
+  - 7,463 `Reconciling` pairs against 7,650, with the same split: 65% by the owner, 32% at expiry, 3% by a release.
+- **P2P in the lab (new; report Section 10.2).**
+  - No duplicates or hop-limit breaches in about 609,000 updates.
+  - Direct fan-out delivered to every follower.
+  - Gossip `f = 3, h = 3` delivered 96% with 12 processes and 83% with 24, at about 2 copies per delivery.
+  - **Finding.** With 30 zones and 40 users per process, a process follows about 22 zones, so every zone is followed by most processes, and gossip's forwards mostly reach processes that already have the update. At these zone sizes direct fan-out is complete, and cheaper than every gossip setting of similar reach (only `f = 2, h = 2` sends fewer bytes, reaching 60%). Gossip bounds the origin's sends, which pays only in zones of many more processes, as the loopback sweep shows. Decision 6 keeps gossip as the default, since zones in a real deployment are not bounded by six machines. `p2p.strategy = "direct"` is the better setting for zones of a dozen processes.
+  - Offline peers: all held updates delivered with direct fan-out; 456 of 91,993 dropped at `R = 32` with gossip.
+- **Integrated (new; report Section 10.5).** 200, 500 and 1,000 ops/s with every Phase 2 workload at once and the coordinator silenced for 10 s:
+  - failover 0.6–0.7 s, no false suspicions in 15 runs;
+  - p99 back to its level before the silence afterwards;
+  - every one of about 65,000 presence entries applied by all three nodes with the same outcome;
+  - all 36 offline episodes reconciled.
+- **Two effects explained, not bugs:**
+  - **Offline reads miss more in the integrated runs** (29–71% answered from the cache, against 97–98% in the offline sweep). The misses are discovery queries: the cache does not hold the directory, by design, and the offline sweep runs no presence. The answered shares are consistent with the workload's share of reads that are not discovery queries (33%, 56%, 71%), so the misses are essentially discovery queries. The `offline_read` event does not name the query, so this is inferred from the rates, and the code (`Cache::answer` in `crates/client/src/offline.rs` has no case for presence queries).
+  - **Peers drop held updates at 1,000 ops/s** (79% of those held). All but 1,915 (0.4%, expired) are the retention limit `R = 32`, which bounds what one peer holds for one addressee: at 1,000 ops/s a peer has far more than 32 updates for a process within its 10 s absence; at 200 ops/s, rarely (0.2% dropped). The oldest are dropped and counted, as designed. Committed state comes back through the catch-up, not the peers.
+- **Demo.** The whole demo, steps 1–9, ran against the emulated lab on the same code and exited cleanly; transcript `results/summary/demo/phase2-demo-lab.log`. In step 7, 44 KB went between the two peers and none to the cloud. In step 8, three processes offline for 15 s replayed 48–68 writes each and reconciled in 0.5–2.4 s. In step 9 the first online claim was granted and the second refused, the offline claim entered `Reconciling`, and the owner resolved it 2 s later.

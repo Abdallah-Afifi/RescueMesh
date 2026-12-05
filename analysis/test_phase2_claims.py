@@ -1,5 +1,6 @@
 """Tests for analysis/phase2_claims.py on synthetic client and node logs."""
 
+import csv
 import json
 import sys
 import tempfile
@@ -17,7 +18,7 @@ def claim(ts, req, outcome, spec=False, phase="measure", **kw):
 def make_run(root: Path, name: str, x: int) -> Path:
     run = root / name
     run.mkdir()
-    (run / "meta.json").write_text(json.dumps({"label": f"t{x}", "series": "contention", "x": x, "seed": 1,
+    (run / "meta.json").write_text(json.dumps({"label": f"t{x}", "series": "contention, a", "x": x, "seed": 1,
                                                "loadgen": {"resolve_every_secs": 2}}))
     ms = 1_000_000
     evs = [{"kind": "client_send", "ts_ns": 100, "phase": "measure"},
@@ -82,5 +83,7 @@ def test_the_command_summarises_configurations():
         out = Path(d) / "out"
         assert phase2_claims.main([str(raw), "--out", str(out)]) == 0
         md = (out / "conflict.md").read_text()
-        assert "| contention | 2 | 2 |" in md and "| contention | 8 | 1 |" in md
+        assert "| contention, a | 2 | 2 |" in md and "| contention, a | 8 | 1 |" in md
         assert (out / "conflict-runs.csv").read_text().count("\n") == 4
+        with open(out / "conflict-runs.csv", newline="") as f:
+            assert {r["series"] for r in csv.DictReader(f)} == {"contention, a"}

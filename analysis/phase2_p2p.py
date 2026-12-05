@@ -43,6 +43,7 @@ p2p.md, p2p-runs.csv and p2p.png into --out.
 from __future__ import annotations
 
 import argparse
+import csv
 import bisect
 import json
 import math
@@ -266,10 +267,11 @@ def fmt(mh):
 def write_outputs(rows, summary, out: Path):
     out.mkdir(parents=True, exist_ok=True)
     keys = list(rows[0].keys())
-    with open(out / "p2p-runs.csv", "w") as f:
-        f.write(",".join(keys) + "\n")
+    with open(out / "p2p-runs.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(keys)
         for r in rows:
-            f.write(",".join(str(r[k]) for k in keys) + "\n")
+            w.writerow([r[k] for k in keys])
     lines = [
         "# Peer dissemination in the emulated lab (workstream B, DL-088, DL-091)",
         "",

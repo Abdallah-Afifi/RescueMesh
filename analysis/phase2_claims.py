@@ -45,6 +45,7 @@ and conflict.png into --out.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import math
 import sys
@@ -244,10 +245,11 @@ def fmt(mh, digits=1):
 def write_outputs(rows, summary, out: Path):
     out.mkdir(parents=True, exist_ok=True)
     keys = list(rows[0].keys())
-    with open(out / "conflict-runs.csv", "w") as f:
-        f.write(",".join(keys) + "\n")
+    with open(out / "conflict-runs.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(keys)
         for r in rows:
-            f.write(",".join(str(r[k]) for k in keys) + "\n")
+            w.writerow([r[k] for k in keys])
     lines = [
         "# Claims and conflicts (workstream D, DL-090)",
         "",

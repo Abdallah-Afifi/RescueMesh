@@ -1,0 +1,4 @@
+sweep,label,node_hours,suspects,false_suspects,view_removals,wrongful_removals,false_suspects_per_node_hour,wrongful_removals_per_node_hour
+integrated,r1000,0.34071708183666666,10,0,5,0,0.0,0.0
+integrated,r200,0.32334773372750003,10,0,5,0,0.0,0.0
+integrated,r500,0.323333538275,10,0,5,0,0.0,0.0
