@@ -24,6 +24,7 @@ Writes presence.md, presence-runs.csv and presence-latency.png into --out.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import math
 import sys
@@ -258,10 +259,11 @@ def fmt(mh):
 def write_outputs(rows: list[dict], summary: list[dict], out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     keys = list(rows[0].keys()) if rows else []
-    with open(out / "presence-runs.csv", "w") as f:
-        f.write(",".join(keys) + "\n")
+    with open(out / "presence-runs.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(keys)
         for r in rows:
-            f.write(",".join(str(r[k]) for k in keys) + "\n")
+            w.writerow([r[k] for k in keys])
     lines = [
         "# Presence: cost, convergence and agreement (workstream A, DL-086)",
         "",

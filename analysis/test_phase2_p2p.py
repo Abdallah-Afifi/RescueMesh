@@ -1,5 +1,6 @@
 """Tests for analysis/phase2_p2p.py on synthetic client logs."""
 
+import csv
 import json
 import sys
 import tempfile
@@ -18,7 +19,7 @@ def write(path: Path, evs):
 def make_run(root: Path, name: str, label: str) -> Path:
     run = root / name
     run.mkdir()
-    (run / "meta.json").write_text(json.dumps({"label": label, "series": "s", "x": 1, "seed": 1}))
+    (run / "meta.json").write_text(json.dumps({"label": label, "series": "s, t", "x": 1, "seed": 1}))
     window = [{"kind": "client_send", "ts_ns": 10 * MS, "phase": "measure"},
               {"kind": "client_send", "ts_ns": 1000 * MS, "phase": "measure"}]
     # Process 1.0 publishes u1 (zone 3) and u2 (zone 4) in the window, u0 before it.
@@ -102,5 +103,7 @@ def test_the_command_summarises_configurations():
         out = Path(d) / "out"
         assert phase2_p2p.main([str(raw), "--out", str(out)]) == 0
         md = (out / "p2p.md").read_text()
-        assert "| s | a | 3 | 2 |" in md and "| s | b | 3 | 1 |" in md
+        assert "| s, t | a | 3 | 2 |" in md and "| s, t | b | 3 | 1 |" in md
         assert (out / "p2p-runs.csv").read_text().count("\n") == 4
+        with open(out / "p2p-runs.csv", newline="") as f:
+            assert {r["series"] for r in csv.DictReader(f)} == {"s, t"}

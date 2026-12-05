@@ -79,6 +79,7 @@ Sweep `experiments/sweeps/offline.toml`, 5 seeds, 30 runs, the final runs on the
 | 10 s offline, 400 ops/s | 100 | 6.2 / 7.1 s | 458 | 10,211 |
 | 20 s offline, 400 ops/s | 70 | 9.1 / 13.5 s | 712 | 16,248 |
 | 10 s offline, 200 ops/s | 107 | 2.6 / 3.1 s | 185 | 4,335 |
+| 10 s offline, 400 ops/s (rate series) | 100 | 6.2 / 7.1 s | 458 | 10,205 |
 | 10 s offline, 800 ops/s | 61 | 19.0 / 32.1 s | 1,526 | 32,863 |
 
 - **Every episode reconciled.** All 567 did, with 0 writes stranded and none dropped as obsolete. 97–98% of reads made offline were answered from the cache.

@@ -155,7 +155,7 @@ Totals: 340 Rust tests and 89 Python tests (analysis and sweep planning), with `
 
 - **Platform.** The emulated lab (DL-077): three cloud containers with 3 CPUs each and three client containers with 3 CPUs each on one private network, with the lab's measured round trip added to every packet (3.3 ms average).
 - **Runs.** `experiments/run_sweep.py` runs every configuration with 5 seeds. Each run has a warm-up, a measured window, a drain and a settle period; clients share one start time.
-- **Final runs.** Every Phase 2 sweep below was run again on the merged code (commit `019682d`, the tree of `main` at `8528bc6`) on 5 December 2026, on an otherwise idle host: 150 runs, none failed or was rerun (DL-092). Every Phase 2 number in Section 10 comes from these runs.
+- **Final runs.** Every Phase 2 sweep below was run again on the merged code (commit `019682d`, the tree of `main` at `8528bc6`) on 5 December 2026, on an otherwise idle host: 150 runs, none failed or was rerun (DL-092). Every Phase 2 number in Section 10 comes from these runs, except the loopback results in Section 10.2 (`rm-peer-bench`, DL-088).
 - **Raw data.** Every node and client process writes a JSON-lines event log (`proto::event`), and each client process also writes a summary. Raw runs are kept in `results/raw/` (not committed).
 - **Analysis.** Scripts in `analysis/` give per-run measures and per-configuration means with Student-t 95% intervals:
   - `analyze.py` (Phase 1 measures);
@@ -186,7 +186,7 @@ Peer dissemination was also measured on loopback with up to 64 processes (`rm-pe
 - **Convergence.** The last node applies a committed presence entry about 3 ms after the first at the median, and 7–10 ms at p99. Over 474,000 entries, all three nodes applied every one with the same outcome.
 - **Discovery queries:** 3.1 ms at the median, 3.9–4.0 ms at p99.
 - **Failure.** With the coordinator silenced for 10 s during churn (3,000 users):
-  - 16,128 presence writes committed meanwhile;
+  - about 3,200 presence writes committed during each silence (16,128 over the five runs);
   - failover took 0.7 s (± 0.3 over the seeds), close to Phase 1's 0.5–0.67 s;
   - the woken node caught up about 7,100 entries in 0.25 s and then agreed on every entry;
   - no node was falsely suspected or wrongly removed in 25 runs.
@@ -214,11 +214,11 @@ Peer dissemination was also measured on loopback with up to 64 processes (`rm-pe
 "Delivered" is the share of (update, following process) pairs that received the update; "complete" is the share of updates that reached every following process.
 
 - **Correct in every configuration.** Of about 609,000 updates, no process delivered one twice, and none travelled beyond `h`.
-- **At these zone sizes, direct fan-out is both complete and cheaper.** A zone here is followed by 9 of 12 processes, or 18 of 24. Gossip forwards mostly to processes that already have the update: with `f = 3, h = 3`, 59% of the copies it sends are duplicates, and it still misses 4% of followers with 12 processes and 17% with 24. Gossip bounds what the origin sends at `f`. That matters only when a zone holds many more processes than here; the loopback sweep shows the same trade-off. `f = 2, h = 2` is too small for these zones.
+- **At these zone sizes, direct fan-out is complete, and cheaper than every gossip setting that comes close to it.** A zone here is followed by 9 of 12 processes, or 18 of 24. Gossip forwards mostly to processes that already have the update: with `f = 3, h = 3`, 59% of the copies it sends are duplicates with 12 processes and 45% with 24, and it still misses 4% and 17% of followers. Only `f = 2, h = 2` sends fewer bytes than direct fan-out, and it reaches 60% of followers. Gossip bounds what the origin sends at `f`. That matters only when a zone holds many more processes than here; the loopback sweep shows the same trade-off. `f = 2, h = 2` is too small for these zones.
 - **Offline peers.** With one process in four going offline for 10 s about every 20 s:
   - direct fan-out delivered all 64,499 updates held for them, a median of 6.1 s after they were published;
   - gossip `f = 3, h = 3` delivered 91,537 of 91,993. The other 456 were dropped at the retention limit `R = 32`, the oldest first, and counted.
-- **The cloud does not carry peer payloads.** The nodes received 174 KB/s without the peer layer and 185 KB/s with it, while 235 KB/s to 1.5 MB/s went between the peers. The small rise is the discovery reads, which also lower the nodes' bytes per client request from 240 to 190.
+- **The cloud does not carry peer payloads.** The nodes received 174 KB/s without the peer layer and 185 KB/s with it, while 153 KB/s to 1.5 MB/s went between the peers. The small rise is the discovery reads, which also lower the nodes' bytes per client request from 240 to 190.
 
 ### 10.3 Offline operation (DL-087; `results/summary/offline/`)
 
@@ -228,6 +228,7 @@ Peer dissemination was also measured on loopback with up to 64 processes (`rm-pe
 | 10 s offline, 400 ops/s | 100 | 6.2 / 7.1 s | 458 |
 | 20 s offline, 400 ops/s | 70 | 9.1 / 13.5 s | 712 |
 | 10 s offline, 200 ops/s | 107 | 2.6 / 3.1 s | 185 |
+| 10 s offline, 400 ops/s (rate series) | 100 | 6.2 / 7.1 s | 458 |
 | 10 s offline, 800 ops/s | 61 | 19.0 / 32.1 s | 1,526 |
 
 - **Every episode reconciled.** All 567 did, with 0 writes stranded.
@@ -271,15 +272,15 @@ The coordinator was silenced for 10 s, 15 s into the measured window. 5 seeds pe
 | 500 | 632 | 10.2 / 20.5 / 31.6 ms | 240 ms | 0.7 s | 5,400 entries in 0.24 s |
 | 1,000 | 1,010 | 11.4 / 23.0 / 43.5 ms | 319 ms | 0.7 s | 10,300 entries in 0.30 s |
 
-"Completed" includes the presence traffic and the claim owners' decisions, which come on top of the offered rate; latency is over every completed request.
+"Completed" counts every request answered in the measured window, including presence registrations, refreshes and moves and the discovery reads, which come on top of the offered rate; latency is over the same requests. It leaves out the claim owners' decisions, which are logged as background work, and the writes a reconnecting process replays, which are logged as reconciliation. At 1,000 ops/s replays take about 25 s (below), so completed is close to the offered rate there.
 
 - **Phase 1's behaviour holds with every Phase 2 workload running.** Failover took 0.6–0.7 s, and no node was falsely suspected or wrongly removed in 15 runs. After the silence, p99 returned to its level before it (24.7 and 25.1 ms at 200 ops/s; 35.1 and 36.1 ms at 1,000).
 - **The directory agrees.** Of about 65,000 presence entries, 8,700 of them committed during the silences, every one was applied by all three nodes with the same outcome. Discovery took 3.1 ms at the median.
 - **Claims** took 12.0–12.8 ms at the median and 19.4–20.7 ms at p95; 1.2–1.5% of online claims were planned again on a stale version. Of 2,497 `Reconciling` pairs, 70% were resolved by the owner, 22% at expiry and 8% by a release.
 - **Offline.** All 36 episodes reconciled, with 0 writes stranded. The delay was 2.3 s at the median at 200 ops/s and 7.4 s at 500. At 1,000 ops/s it was 25 s, over only 6 episodes: the serial replay of over 2,000 writes (Section 10.3).
-- **Reads offline.** 29%, 54% and 71% were answered from the cache at the three loads. The misses are discovery queries: the cache holds the zones' incidents, resources and leases, not the directory, and only the cloud can answer who is where. These shares match the workload's share of reads that are not discovery queries (33%, 56% and 71%), so every read the cache could hold was answered.
-- **Peers.** Gossip delivered 95% and 94% at 200 and 500 ops/s, and 81% at 1,000; no process delivered an update twice. The fall at 1,000 is the retention limit. A process offline for 10 s at that rate is sent far more than `R = 32` updates, so 79% of those held for it were dropped (the oldest first, counted); at 200 ops/s 0.2% were. A process that returns gets its state from the cloud's catch-up, so these drops lose peer copies, not committed state.
-- **Memory** grows 50–113 MB a minute at these loads, within the limit of Section 10.1.
+- **Reads offline.** 29%, 54% and 71% were answered from the cache at the three loads. The misses are essentially discovery queries: the cache holds the zones' incidents, resources and leases, not the directory, and only the cloud can answer who is where. The answered shares are consistent with the workload's share of reads that are not discovery queries (33%, 56% and 71%). The event log does not name the query, so this is inferred from the rates; the offline sweep, without presence, answered 97–98%.
+- **Peers.** Gossip delivered 95% and 94% at 200 and 500 ops/s, and 81% at 1,000; no process delivered an update twice. The fall at 1,000 is the retention limit. `R = 32` bounds what one peer holds for one addressee. At 1,000 ops/s a peer has far more than 32 updates for a process within its 10 s absence, so 79% of those held were dropped, the oldest first, and counted (all but 0.4%, which expired, at the limit); at 200 ops/s 0.2% were. A process that returns gets its state from the cloud's catch-up, so these drops lose peer copies, not committed state.
+- **Memory** grows 50–113 MB a minute at these loads, so the bound of Section 10.1 (a run of tens of minutes) still holds.
 
 ### 10.6 Limits of the measurements
 
@@ -299,7 +300,7 @@ The coordinator was silenced for 10 s, 15 s into the measured window. 5 seeds pe
 | 2 Presence expiry | Clamped committed clock | Medians of the recent writers, after review found two fast clocks could prune everyone | DL-079, DL-085 |
 | 3 Duplicate registrations | Newer incarnation replaces | The client's timestamp decides (incarnations are random) | DL-080, DL-085 |
 | 4 Presence outside the snapshot | As planned | — | DL-078 |
-| 6 Dissemination | Gossip with direct baseline | As planned; pending held once per process, not per user (review). In the lab's zones, followed by most processes, direct fan-out was complete and cheaper; gossip pays only in larger zones | DL-088, DL-091, DL-092 |
+| 6 Dissemination | Gossip with direct baseline | As planned; pending held once per process, not per user (review). In the lab's zones, followed by most processes, direct fan-out was complete and cheaper than gossip settings of similar reach; gossip pays only in larger zones | DL-088, DL-091, DL-092 |
 | 8 Claims | Built on holds | Built on holds after the first design over-committed. Every claim writes its item, and speculative claims contest only leases they could not have seen. | DL-089, DL-090 |
 | 9 Offline order | Replay, catch up, peers | Catch up, detect conflicts, replay, catch up, then peers | DL-087, DL-091 |
 | 11 Offline switch | Per user or process | Per process | DL-087 |

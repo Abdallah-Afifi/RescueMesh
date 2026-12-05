@@ -127,7 +127,7 @@ The cloud never carries peer payloads:
   Results (report Section 10.2):
   - **Correct everywhere.** Of about 609,000 updates, none was delivered twice to a process, and none went beyond `h`. Latency was 2 ms at the median and 3–6 ms at p99.
   - **Direct fan-out** delivered to every follower, at one copy per delivery.
-  - **Gossip.** `f = 3, h = 3` reached 96% of followers with 12 processes and 83% with 24, at about 2 copies per delivery. A zone here is followed by most processes, so gossip's forwards mostly reach processes that already have the update. At these zone sizes, direct fan-out is cheaper as well as complete.
+  - **Gossip.** `f = 3, h = 3` reached 96% of followers with 12 processes and 83% with 24, at about 2 copies per delivery. A zone here is followed by most processes, so gossip's forwards mostly reach processes that already have the update. At these zone sizes, direct fan-out is complete, and cheaper than gossip settings of similar reach; only `f = 2, h = 2` sends less, reaching 60% of followers.
   - **Offline peers.** Direct fan-out delivered all 64,499 held updates, a median of 6.1 s after publishing. Gossip delivered all but 456 of 91,993; those were dropped, oldest first, at `R = 32`.
   - **The nodes' received bytes** rose only from 174 to 185 KB/s with the peer layer (the discovery reads), while up to 1.5 MB/s went between the peers.
 
